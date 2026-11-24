@@ -51,7 +51,8 @@ In the sidebar you can:
 - Hover over a machine or a session to get a plus button. On a machine it creates a session, and on a session it
   creates a tab.
 - Drag a tab to reorder it within its session, or drag a session by its name to reorder it among that machine's
-  sessions. The server stores the new order, so every client sees it.
+  sessions. The server stores the new order, so every client sees it. On a touch screen a swipe scrolls the list,
+  so hold a tab or a session's name for a moment first, and then drag.
 - Use the buttons at the top to hide the sidebar, show only the tabs with active programs, or open the palette.
   Hover over a button to see its name and shortcut. While the sidebar is hidden, a button to bring it back appears
   when you move the pointer to the top left corner of the window.

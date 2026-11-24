@@ -79,7 +79,12 @@ tab in the sidebar, the tab opens, and a button in the status line takes you bac
 the on-screen keyboard, with an extra row above it for keys a phone keyboard doesn't have: Escape, Tab, Ctrl and
 the arrows. Ctrl applies to the next key you type.
 
-The image above was taken in a desktop browser's phone mode. Tono hasn't been run on a real phone yet.
+A swipe scrolls the sidebar. To move a tab or a session with a finger, hold it for a moment first and then drag;
+a mouse drags at once.
+
+The image above was taken in a desktop browser's phone mode. Tono has been tried in Chrome on an emulated Android
+phone and tablet, and not yet on a real one. Two things don't work there yet: no notification is shown, even once
+you've allowed them, and a swipe on a terminal doesn't scroll back through its output.
 
 ## What's been tested
 
@@ -87,7 +92,8 @@ The image above was taken in a desktop browser's phone mode. Tono hasn't been ru
 |---|---|
 | Chromium | Terminals, images, the palette, tooltips, paste, pasting an image and dropping files (with made-up paste and drop events, and the browser's own clipboard, without a window), selecting and copying, copy on selection and pasting with the middle button (with the browser's own clipboard, without a window), opening links, finding text, a program copying to the clipboard, sounds, renaming and dragging tabs, the mouse, reconnecting, and the keys described above in a real window (a tab, an app window and full screen). The phone layout and typing on it were tested in Chromium's phone emulation. |
 | Firefox | Loading, typing, the palette and images. |
-| Safari, and any real phone or tablet | Not tested. The keyboard is the most likely thing to go wrong first. The sounds are Ogg files, which older versions of Safari don't play. |
+| Chrome on Android, emulated (a Pixel 7 and a Pixel Tablet, Android 15, Gboard) | By real touch: scrolling the sidebar with a swipe and reordering tabs and sessions after a long press; the on-screen keyboard coming up for a terminal with the row of extra keys above it and the prompt in view; typing letters, capitals and symbols, and Ctrl, Tab and the arrows from the row; the notification bar and its buttons; turning the tablet. Known not to work: showing a notification, and scrolling a terminal's history with a swipe. Keys sent with no gap between them, as a hardware keyboard's can be, were sometimes typed twice. |
+| Safari, and any real phone or tablet | Not tested. The sounds are Ogg files, which older versions of Safari don't play. The code that keeps the prompt above an iPhone's keyboard has never run on one. |
 
 ## What the server does for the page
 
