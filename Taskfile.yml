@@ -98,8 +98,13 @@ tasks:
     # this machine's tailnet name, and passes them to the server on this machine's own
     # address. Nothing listens on any other network, and nothing is opened to the internet
     # (that would be `tailscale funnel`, which this never runs).
+    #
+    # It takes an HTTPS port of its own (8443, or TAILNET_PORT), not 443: a machine has one
+    # `tailscale serve` setup, and 443's root is often another project's. Only Tono's entry is
+    # added, and Control+C takes only that one away. PORT is the local server's, as for `task web`.
     cmds:
-      - tailscale serve {{.PORT | default "8080"}}
+      - echo "Tono on your tailnet at https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):{{.TAILNET_PORT | default "8443"}}"
+      - tailscale serve --https={{.TAILNET_PORT | default "8443"}} {{.PORT | default "8080"}}
 
   web:build:
     desc: Build the web app, then tell open browser tabs to reload

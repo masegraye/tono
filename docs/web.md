@@ -15,9 +15,13 @@ task web:tailnet   # beside it: let your other devices in, over your tailnet
 
 By default, only this machine can.
 
-`task web:tailnet` makes it available on your tailnet at `https://<this machine>.<your tailnet>.ts.net/` by running
-`tailscale serve`. Tailscale only accepts connections from your tailnet, and it passes them to the server on this
-machine's local address. Nothing is exposed to the internet.
+`task web:tailnet` makes it available on your tailnet at `https://<this machine>.<your tailnet>.ts.net:8443/` by
+running `tailscale serve`, and prints the address. Tailscale only accepts connections from your tailnet, and it passes
+them to the server on this machine's local address. Nothing is exposed to the internet.
+
+It uses port 8443 rather than the usual 443, because a machine has a single `tailscale serve` setup and another project
+may already be using 443. Tono's entry is added beside anything else there, and Control+C removes only Tono's. Set
+`TAILNET_PORT` to use a different port (`task web:tailnet TAILNET_PORT=9443`); `PORT` is still the local server's.
 
 A tailnet can have other people on it, so the server also checks who is asking. Like a Rex server, it only lets in
 the Tailscale user who owns this machine. For each request it asks Tailscale whose device it came from, and it
