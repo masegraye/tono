@@ -82,4 +82,7 @@ The order proposed in inv-001, not yet agreed:
 | 052 | [One look for every dialog's buttons, and a focus ring that hugs its button](backlog-052-one-look-for-every-dialogs-buttons.md) | The app | small | done |
 | 053 | [Scrolling a terminal is clunky](backlog-053-scrolling-is-clunky.md) | Reading a terminal | medium | done |
 | 054 | [Scrolling inside a program on another machine stutters](backlog-054-scrolling-a-program-stutters.md) | Reading a terminal | medium | done |
-| 055 | [The phone layout, as first tried for real](backlog-055-phone-layout-first-real-findings.md) | The web app | small | captured (being fixed) |
+| 055 | [The phone layout, as first tried for real](backlog-055-phone-layout-first-real-findings.md) | The web app | small | done |
+| 056 | [Keys that arrive with no gap between them are typed twice](backlog-056-keys-typed-twice-when-they-arrive-fast.md) | Typing and keys | medium | captured |
+| 057 | [A swipe on a terminal doesn't scroll its history](backlog-057-swipe-to-scroll-a-terminal.md) | Reading a terminal | medium | captured |
+| 058 | [No notification can show in Chrome on Android](backlog-058-web-notifications-on-android.md) | The web app | small | captured |
