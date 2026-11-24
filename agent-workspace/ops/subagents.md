@@ -123,6 +123,12 @@ What to know:
   also matches the shell running it; find the process by its arguments and kill its number.
   Never `pkill Xwayland`: the desktop's own is one too.
 
+## A check by real touch, with a real on-screen keyboard
+
+[android-emulator.md](android-emulator.md): the web app in Chrome on an emulated Android phone
+or tablet, run with no window and driven with `adb`. The emulators are Tono's own (`tono-phone`,
+`tono-tablet`); the others on the machine belong to another project.
+
 ## What isn't in the repository yet
 
 The scripts that drive the web app in a headless browser, and the ones that put a real

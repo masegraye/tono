@@ -16,3 +16,4 @@ Conventions:
 | Document | Purpose |
 |----------|---------|
 | [subagents.md](subagents.md) | Running workers on Tono: how to start one, what a fresh worktree costs, what workers share and how to keep them apart, and which backlog entries can run side by side |
+| [android-emulator.md](android-emulator.md) | Opening the web app in Chrome on an emulated Android phone or tablet, with no window: the `tono-*` devices, booting, touch, the on-screen keyboard, pictures, rotating, tearing down |
