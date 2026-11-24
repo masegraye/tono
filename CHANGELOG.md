@@ -40,6 +40,8 @@ Everything since the repository was first published.
 
 ### Fixed
 
+- **On a touch screen, a swipe scrolls the sidebar** instead of dragging the tab it began on. To move a tab or a session by touch, hold it first; the mouse drags at once as before.
+- **Allow Notifications looks like a button**, in the bar that offers it and in Settings, and the bar's message is no longer cut off on a narrow screen.
 - **Scrolling long output is much smoother.** It no longer lays out the whole screen on every turn of the wheel, and stops when the wheel stops.
 - **Scrolling inside a program on another machine** (an editor or a coding agent) no longer stutters and lags behind the wheel.
 - **Switching tabs no longer leaves a blank tab** saying the server refused the terminal stream, which only a restart could clear.

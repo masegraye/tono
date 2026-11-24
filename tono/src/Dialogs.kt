@@ -50,6 +50,10 @@ import androidx.compose.ui.unit.dp
  * Every dialog that stands over the window uses these, in Material's dialog, which puts the
  * one that backs out left of the other at the bottom right and stacks them where both don't
  * fit on a line.
+ *
+ * A bar or a settings row that offers something to do uses the same two, without the keys
+ * (nothing there answers Enter or Escape): what it offers looks like a button, and the way
+ * to decline it is quiet beside it.
  */
 
 /** The shape of both buttons, and so of the ring around the one that has the keyboard. */
@@ -61,9 +65,10 @@ private val DialogButtonShape: Shape @Composable get() = ButtonDefaults.shape
  * @param modifier for the button itself: what gives it the keyboard, the keys it hears
  * @param destructive true when it ends or deletes something that can't be brought back, which
  *   colors it as a warning
+ * @param keyHint the key that presses it, shown beside its label, or null where no key does
  */
 @Composable
-fun PrimaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, destructive: Boolean = false, enabled: Boolean = true) {
+fun PrimaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, destructive: Boolean = false, enabled: Boolean = true, keyHint: String? = "↵") {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val shape = DialogButtonShape
@@ -79,8 +84,8 @@ fun PrimaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier =
                 contentColor = if (destructive) colors.onError else colors.onPrimary,
             ),
         ) {
-            Text(label)
-            KeyHint("↵")
+            Text(label, maxLines = 1)
+            if (keyHint != null) KeyHint(keyHint)
         }
     }
 }
@@ -89,9 +94,10 @@ fun PrimaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier =
  * The button that backs out of a dialog. Escape presses it.
  *
  * @param modifier for the button itself, as [PrimaryDialogButton]'s is
+ * @param keyHint the key that presses it, or null where no key does
  */
 @Composable
-fun SecondaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SecondaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, keyHint: String? = "esc") {
     val interaction = remember { MutableInteractionSource() }
     val shape = DialogButtonShape
     DialogButtonPlace {
@@ -102,8 +108,8 @@ fun SecondaryDialogButton(label: String, onClick: () -> Unit, modifier: Modifier
             interactionSource = interaction,
             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         ) {
-            Text(label)
-            KeyHint("esc")
+            Text(label, maxLines = 1)
+            if (keyHint != null) KeyHint(keyHint)
         }
     }
 }

@@ -858,7 +858,7 @@ private fun NotificationSettings(ui: RexUiState) {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp).heightIn(min = TOUCH_TARGET), verticalAlignment = Alignment.CenterVertically) {
                 Text(words, style = MaterialTheme.typography.labelMedium, color = if (access == NotificationAccess.Granted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                 // Offered only where asking can work: a browser that hasn't been asked. Pressing the button is what lets it ask.
-                if (access == NotificationAccess.Undecided) TextButton(onClick = { ui.notifier.askAccess() }, modifier = Modifier.heightIn(min = TOUCH_TARGET)) { Text("Allow Notifications") }
+                if (access == NotificationAccess.Undecided) PrimaryDialogButton("Allow Notifications", onClick = { ui.notifier.askAccess() }, keyHint = null)
             }
         }
     }

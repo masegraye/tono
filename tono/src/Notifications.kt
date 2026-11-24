@@ -1,18 +1,19 @@
 package org.example.kotlintest
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.example.kotlintest.rex.ActivityState
@@ -247,15 +248,41 @@ internal fun CloseSeenNotifications(ui: RexUiState, showing: RexHost?, inFront: 
 @Composable
 internal fun NotificationQuestion(ui: RexUiState) {
     if (!ui.notificationQuestion) return
-    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "A tab you weren't looking at had news. $APP_NAME can show a notification when that happens.",
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = { ui.notifier.askAccess(); ui.returnFocusToTerminal() }) { Text("Allow Notifications") }
-        TextButton(
-            onClick = { ui.notifications = ui.notifications.copy(desktop = false); ui.notificationQuestion = false; ui.returnFocusToTerminal() },
-        ) { Text("No Thanks", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    NotificationQuestionBar(
+        onAllow = { ui.notifier.askAccess(); ui.returnFocusToTerminal() },
+        onDecline = { ui.notifications = ui.notifications.copy(desktop = false); ui.notificationQuestion = false; ui.returnFocusToTerminal() },
+    )
+}
+
+/**
+ * The bar itself: the line, and its two buttons as a dialog's are. Allow Notifications is
+ * what the bar is there for and is filled; No Thanks is quiet beside it. Where the bar is too
+ * narrow to hold the line and the buttons side by side, as on a phone, the line is above the
+ * buttons and wraps, so that all of it can be read.
+ */
+@Composable
+internal fun NotificationQuestionBar(onAllow: () -> Unit, onDecline: () -> Unit) {
+    val words = "A tab you weren't looking at had news. $APP_NAME can show a notification when that happens."
+    val style = MaterialTheme.typography.labelMedium
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < QUESTION_BAR_STACKS_BELOW) {
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Text(words, style = style, color = color, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    SecondaryDialogButton("No Thanks", onDecline, keyHint = null)
+                    PrimaryDialogButton("Allow Notifications", onAllow, keyHint = null)
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(words, style = style, color = color, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
+                SecondaryDialogButton("No Thanks", onDecline, keyHint = null)
+                PrimaryDialogButton("Allow Notifications", onAllow, keyHint = null)
+            }
+        }
     }
 }
+
+/** Narrower than this, the question's line goes above its buttons. Both buttons take about 300. */
+private val QUESTION_BAR_STACKS_BELOW = 640.dp

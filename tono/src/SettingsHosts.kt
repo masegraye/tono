@@ -177,7 +177,7 @@ private fun HostList(ui: RexUiState, wide: Boolean) {
                         address = listings[name]?.endpoints?.firstOrNull() ?: host.saved.endpoint,
                         icon = HostIcon.of(icons[name], isHome = name == home),
                         reach = hostState.reach,
-                        handle = if (canMove) Modifier.reorderHandle(reorder, name) else null,
+                        handle = if (canMove) Modifier.reorderHandle(reorder, name, touchNeedsLongPress = false) else null,
                         details = wide,
                         onDetails = { state.go(SettingsPlace(SettingsSection.RemoteHosts, hostDetail(name))) },
                     )
