@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | done (commits `be0a162`, `3e9718a`, 2026-11-24) |
+| Status | done (commits `be0a162`, `3e9718a`, `f5aeca5`, 2026-11-24) |
 | Area | The web app |
 | Size | small |
 | Source | Mase, 2026-11-24, the web app at a phone's width (backlog-029's first findings) |
