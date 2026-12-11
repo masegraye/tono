@@ -7,6 +7,9 @@ import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.server.websocket.webSocketRaw
+import io.ktor.websocket.WebSocketSession
+import io.ktor.websocket.readReason
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -26,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -50,8 +54,9 @@ import org.example.kotlintest.ghostty.GhosttyTerminal
  * server no longer holds, or won't resume, is opened afresh.
  *
  * Against a stand-in server with real sockets that keeps to the protocol's rules for
- * resuming: a stream closed with anything but 1000, or dropped, waits for a RESUME that
- * carries its latest token and the count of bytes used, and goes on from there.
+ * resuming, as a scratch Rex server was seen to: a stream closed with anything but 1000, or
+ * dropped, waits for a RESUME that carries its latest token and the count of every byte sent
+ * (fewer is refused with reason 3, more with 5), and goes on from there.
  */
 class ParkedStreamsTest {
     private class StandInServer(
@@ -83,14 +88,16 @@ class ParkedStreamsTest {
             /** Every byte of the stream, from its snapshot on. */
             val sent = ByteArrayOutputStream()
             var token = ByteArray(16)
-            var socket: DefaultWebSocketServerSession? = null
+            /** How many of [sent]'s bytes have been sent on its connections: all a RESUME may count, and no fewer. */
+            var delivered = 0
+            var socket: WebSocketSession? = null
             var parkedAt = 0L
 
             init {
                 sent.write(snapshot)
             }
 
-            suspend fun attach(socket: DefaultWebSocketServerSession, from: Int) {
+            suspend fun attach(socket: WebSocketSession, from: Int) {
                 token = Random.nextBytes(16)
                 this.socket = socket
                 socket.send(Frame.Binary(true, welcome(token)))
@@ -102,6 +109,8 @@ class ParkedStreamsTest {
                     socket.send(Frame.Binary(true, bytes.copyOfRange(at, end)))
                     at = end
                 }
+                socket.flush() // sent is sent: a frame left in the queue is dropped when the handler ends
+                delivered = bytes.size
             }
         }
 
@@ -120,7 +129,8 @@ class ParkedStreamsTest {
             install(WebSockets)
             routing {
                 webSocket("/api/control", protocol = "rex.control.v1") { control() }
-                webSocket("/api/data", protocol = RexTerminalStream.SUBPROTOCOL) { data() }
+                // Raw, to see the client's close the moment it comes, and send nothing after it, as the server doesn't.
+                webSocketRaw("/api/data", protocol = RexTerminalStream.SUBPROTOCOL) { data() }
             }
         }.start()
 
@@ -131,8 +141,9 @@ class ParkedStreamsTest {
             histories.getOrPut(block) { StringBuilder() }.append(text)
             val stream = streams[block] ?: return
             stream.lock.withLock {
-                stream.sent.write(text.encodeToByteArray())
-                runCatching { stream.socket?.send(Frame.Binary(true, text.encodeToByteArray())) }
+                val bytes = text.encodeToByteArray()
+                stream.sent.write(bytes)
+                stream.socket?.let { socket -> runCatching { socket.send(Frame.Binary(true, bytes)); socket.flush() }.onSuccess { stream.delivered += bytes.size } }
             }
         }
 
@@ -275,13 +286,13 @@ class ParkedStreamsTest {
             }
         }
 
-        private suspend fun DefaultWebSocketServerSession.reject(block: String, kind: String, reason: Int) {
+        private suspend fun WebSocketSession.reject(block: String, kind: String, reason: Int) {
             openings += Triple(block, kind, reason)
             send(Frame.Binary(true, byteArrayOf(0x82.toByte(), reason.toByte())))
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "data handshake rejected"))
         }
 
-        private suspend fun DefaultWebSocketServerSession.data() {
+        private suspend fun WebSocketSession.data() {
             val opening = (incoming.receive() as Frame.Binary).readBytes()
             val stream: Stream
             when (opening[0].toInt()) {
@@ -311,9 +322,10 @@ class ParkedStreamsTest {
                     }
                     stream = found
                     stream.lock.withLock {
-                        if (count > stream.sent.size()) {
+                        // As the server does: what it sent can't be sent again, so the count is all of it.
+                        if (count != stream.delivered.toLong()) {
                             streams.remove(stream.block)
-                            return reject(stream.block, kind, 5)
+                            return reject(stream.block, "$kind of ${stream.delivered}", if (count < stream.delivered) 3 else 5)
                         }
                         openings += Triple(stream.block, kind, null)
                         stream.attach(this, from = count.toInt())
@@ -321,10 +333,14 @@ class ParkedStreamsTest {
                 }
                 else -> return reject("?", "?", 5)
             }
+            var reason: CloseReason? = null
             try {
-                for (frame in incoming) { /* until the client closes or drops it */ }
+                for (frame in incoming) {
+                    if (frame !is Frame.Close) continue // the client's pings, and anything else it says
+                    reason = frame.readReason()
+                    break
+                }
             } finally {
-                val reason = closeReason.await()
                 stream.lock.withLock {
                     if (stream.socket === this) {
                         stream.socket = null
@@ -333,6 +349,7 @@ class ParkedStreamsTest {
                         if (reason?.code == CloseReason.Codes.NORMAL.code) streams.remove(stream.block, stream)
                     }
                 }
+                runCatching { outgoing.send(Frame.Close(reason ?: CloseReason(CloseReason.Codes.NORMAL, ""))) }
             }
         }
 
@@ -344,9 +361,15 @@ class ParkedStreamsTest {
             val client = rexHttpClient()
             val scope = CoroutineScope(Dispatchers.Default + Job())
             try {
-                val host = RexHost(SavedHost("stand-in", server.address), client, scope, TonoClient)
+                val log = RexLog()
+                val host = RexHost(SavedHost("stand-in", server.address), client, scope, TonoClient, log = log)
                 withTimeout(5_000) { host.state.first { it.terminals.isNotEmpty() } }
-                check(server, host)
+                try {
+                    check(server, host)
+                } catch (failure: Throwable) {
+                    log.entries.value.forEach { println("LOG ${it.message}") }
+                    throw failure
+                }
                 host.close()
             } finally {
                 scope.cancel()
@@ -401,13 +424,45 @@ class ParkedStreamsTest {
             "a$round".also { written.append(it); server.write("block:1", it) }
             assertTrue(eventually { host.firstRow("block:1") == written.toString() }, "round $round, on screen: '${host.firstRow("block:1")}'")
             host.show(server, 1)
+            // Written once the server holds the stream: output on its way as the connection closes may be lost, which is another test.
+            assertTrue(eventually { "block:1" in server.waiting }, "round $round: parked")
             "b$round".also { written.append(it); server.write("block:1", it) }
             host.show(server, 0)
         }
         assertTrue(eventually { host.firstRow("block:1") == written.toString() }, "nothing lost or doubled: '${host.firstRow("block:1")}'")
-        assertEquals(1, server.hellos.count { it == "block:1" })
+        assertEquals(1, server.hellos.count { it == "block:1" }, "${server.openings}")
         assertEquals(6, server.resumes.count { it == "block:1" })
         assertEquals(emptyList(), server.refusals)
+    }
+
+    @Test
+    fun `a terminal busy as it is parked comes back whole, resumed or restored afresh`() = withHost { server, host ->
+        host.live("block:1")
+        val written = StringBuilder()
+        var writing = true
+        val writer = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+            var n = 0
+            while (writing) {
+                val text = "${n++ % 10}"
+                written.append(text)
+                server.write("block:1", text)
+                delay(1)
+            }
+        }
+        repeat(5) {
+            host.show(server, 1)
+            delay(20)
+            host.show(server, 0)
+            delay(20)
+        }
+        writing = false
+        writer.join()
+        host.live("block:1")
+        // The last rows of what was written, as a 40-column terminal shows them.
+        val expected = written.toString().chunked(40).last()
+        assertTrue(eventually { host.terminal("block:1")?.frame?.value?.rows?.map { it.text().trimEnd() }?.contains(expected) == true },
+            "nothing lost or doubled: ${host.terminal("block:1")?.frame?.value?.rows?.map { it.text() }} ${server.openings}")
+        assertEquals(emptyList(), server.refusals.filter { it.third != 3 }, "a resume may only be refused for output lost on its way")
     }
 
     @Test

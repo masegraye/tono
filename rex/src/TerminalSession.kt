@@ -381,17 +381,27 @@ class TerminalSession internal constructor(
             if (bytes > 0) emptyResumes = 0
         }
 
+        /** The connection is being closed to park the stream: what is still on its way is read to the end. */
+        private var parking = false
+
         /**
-         * Parks or resumes, as [parkWanted] now says. Chunks that arrived and weren't taken
-         * aren't counted, and are sent again on resuming.
+         * Parks or resumes, as [parkWanted] now says.
+         *
+         * Parking closes the connection and goes on reading until it has ended, taking what
+         * arrives meanwhile as usual; the stream is parked then, in [dropped]. A RESUME has to
+         * count every byte the server sent: a scratch server (2026-12-11) refused a count short
+         * of that with reason 3, though its notes say bytes not used needn't be counted. What
+         * was on its way as the connection closed may not arrive (a browser drops it, and Ktor
+         * sometimes does), so a terminal busy at that moment can't be resumed, and is restored
+         * afresh when it is next shown. A quiet one always can.
          */
         suspend fun settle() {
             val current = stream
             if (parkWanted && current != null) {
-                current.park()
-                stream = null
-                parkedAt = nowMillis()
-                log("parked after $used bytes")
+                if (!parking) {
+                    parking = true
+                    current.park()
+                }
             } else if (!parkWanted && current == null) {
                 // A little short of the server's time, for the time a RESUME takes to get there.
                 if (nowMillis() - parkedAt > resumeWindowMillis - minOf(RESUME_MARGIN_MILLIS, resumeWindowMillis / 4)) throw Stopped(Stop.Afresh("parked too long"))
@@ -403,6 +413,12 @@ class TerminalSession internal constructor(
         suspend fun dropped() {
             val reading = stream ?: return
             stream = null
+            if (parking) {
+                parking = false
+                parkedAt = nowMillis()
+                log("parked after $used bytes")
+                return // and resumed by settle, if it is wanted again already
+            }
             val reason = runCatching { reading.closeReason() }.getOrNull()
             val code = reason?.code
             if (reason != null && code in ENDING_CLOSES) throw Stopped(Stop.Ended(Status.Ended(

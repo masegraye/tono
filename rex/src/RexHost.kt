@@ -1241,12 +1241,13 @@ class RexHost(
                 openTerminal(connection, endpoint, sessionId ?: continue, blockId)
             }
         }
-        // The terminals of the tab left (or of panes a zoom hid) are parked under the tab they were in.
+        // The terminals of the tab left (or of panes a zoom hid) are parked under the tab they were in. Not
+        // those of a session left: detaching from it (see attach) ends their streams on the server.
         val now = nowMillis()
         for ((blockId, terminal) in current.terminals) {
             if (blockId in terminals) continue
             val from = shownIn[blockId]
-            if (from == null || terminal.status.value is TerminalSession.Status.Ended) {
+            if (from == null || from.sessionId != sessionId || terminal.status.value is TerminalSession.Status.Ended) {
                 terminal.close()
                 continue
             }
@@ -1267,14 +1268,15 @@ class RexHost(
 
     /**
      * Closes the parked terminals that are no longer worth keeping: those whose stream the
-     * server will have let go, those whose tab fell out of the parked ones, and those that ended.
-     * Holds [terminalsLock].
+     * server will have let go (after its time, or because their session was detached from),
+     * those whose tab fell out of the parked ones, and those that ended. Holds [terminalsLock].
      */
     private fun pruneParked() {
         val now = nowMillis()
         val levels = tabLevels(recentTabs.order, activeTab)
         val gone = parked.filterValues { (terminal, tab, at) ->
-            now - at >= PARKED_MILLIS || levels[tab] == TabLevel.Off || terminal.status.value is TerminalSession.Status.Ended
+            now - at >= PARKED_MILLIS || tab.sessionId != activeTab?.sessionId || levels[tab] == TabLevel.Off ||
+                terminal.status.value is TerminalSession.Status.Ended
         }
         for ((blockId, entry) in gone) {
             parked.remove(blockId)

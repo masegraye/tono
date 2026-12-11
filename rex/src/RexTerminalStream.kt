@@ -146,9 +146,10 @@ class RexTerminalStream private constructor(
     suspend fun close() = runCatching { socket.close(CloseReason(CloseReason.Codes.NORMAL, "")) }
 
     /**
-     * Closes this connection without ending the stream: the server holds it, and what its
-     * program writes meanwhile, for [resumeWindowMillis], for a [resume]. Chunks that had
-     * arrived and weren't taken from [frames] are sent again then.
+     * Asks to close this connection without ending the stream: the server holds it, and what
+     * its program writes meanwhile, for [resumeWindowMillis], for a [resume]. What the server
+     * sent before it closed may still arrive in [frames], which end when the connection has
+     * closed, and has to be counted: the server won't send any of it again.
      */
     suspend fun park() = runCatching { socket.close(CloseReason(CloseReason.Codes.GOING_AWAY, "parked")) }
 }
