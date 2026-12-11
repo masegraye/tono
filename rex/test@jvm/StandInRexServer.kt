@@ -152,6 +152,9 @@ internal class StandInRexServer(
         }
     }
 
+    /** How many bytes of [block]'s current stream have been sent. */
+    fun delivered(block: String): Int = streams[block]?.delivered ?: 0
+
     /** Drops a block's connection without a word, as a network does. The stream waits for a resume. */
     suspend fun drop(block: String) {
         val stream = streams[block] ?: return
