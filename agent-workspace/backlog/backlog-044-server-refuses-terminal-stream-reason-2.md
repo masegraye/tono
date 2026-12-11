@@ -68,7 +68,7 @@ Only the desktop app can do this. A browser runs the web app on one thread, wher
 
 - Reasons 1, 3, 5, 6 and 7 are not asked about again: none of them passes by waiting, and 3 means the terminal is gone. Showing the tab again still tries afresh.
 - The asking doesn't stop while the terminal is on screen. It costs one request and one connection every five seconds, and the message stays up meanwhile.
-- No RESUME. The protocol offers it for a connection that dropped; Tono closes its streams and starts new ones.
+- No RESUME. The protocol offers it for a connection that dropped; Tono closes its streams and starts new ones. (Since spec-002 phase 1, Tono parks and resumes them.)
 
 ## Not checked
 

@@ -44,6 +44,7 @@ Everything since the repository was first published.
 - **Allow Notifications looks like a button**, in the bar that offers it and in Settings, and the bar's message is no longer cut off on a narrow screen.
 - **Scrolling long output is much smoother.** It no longer lays out the whole screen on every turn of the wheel, and stops when the wheel stops.
 - **Scrolling inside a program on another machine** (an editor or a coding agent) no longer stutters and lags behind the wheel.
+- **Going back to a tab you left in the last minute is quick:** Tono picks up its terminal where it left off and fetches only what you missed, instead of the whole scrollback again. A terminal whose connection drops picks up where it left off too.
 - **Switching tabs no longer leaves a blank tab** saying the server refused the terminal stream, which only a restart could clear.
 - **A settings file with a mistake in it is no longer overwritten** with defaults, and settings a newer Tono wrote are kept by an older one.
 - **The keys for moving between panes** no longer type stray characters into the shell when a tab has one pane.

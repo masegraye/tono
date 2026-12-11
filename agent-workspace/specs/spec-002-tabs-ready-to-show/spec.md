@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | accepted |
+| Status | in-progress |
 | Promoted from | backlog-035 |
 | Builds on | backlog-044 (one stream per terminal, refusals asked again) |
 | Asked for by | Mase, 2026-12-11 ("every tab switch forces a long recovery"; 685: yes) |
@@ -103,18 +103,43 @@ else) and resume (new connection, RESUME, carry on feeding the same terminal).
 - Showing a tab that is off, but was shown before, draws its last frame faded, with "Restoring…",
   until the new snapshot has been restored. A tab never shown keeps today's "Restoring…".
 
+## Found in phase 1
+
+Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check driving
+`RexTerminalStream` and `RexHost`:
+
+- **A HELLO for a block whose stream is parked is welcomed**, and ends the parked stream: a RESUME
+  with the old token is then refused with reason 3. Reason 2 comes only while a connection to the
+  stream is still open. A RESUME while the old connection is still open is welcomed, and replaces it.
+- **Parking closes with 1001 "parked".** The server logs "data connection lost, waiting for resume".
+- **The count must be every byte the server sent**, not only those used: a RESUME counting fewer
+  (196,608 of a 12.5 MB snapshot; 0 after a few chunks had arrived; part of live output) is
+  refused with reason 3, and one more is refused with reason 5. The server's notes say bytes read
+  ahead and not used needn't be counted; it doesn't behave that way. Worth raising with Rex.
+  - So a park reads the connection to its end after closing it, and counts what comes. The server
+    finished sending a 12.5 MB snapshot it had queued before closing, and a RESUME counting all of
+    it was welcomed.
+  - Output on its way as the connection closes can still be lost: a browser drops messages that
+    arrive after `close()`, and Ktor dropped a frame in about one run in ten in a probe. Such a
+    terminal is restored afresh when next shown (the stand-in tests cover it). A terminal printing
+    every 50 ms was parked and resumed five times out of five on the scratch server.
+- **Detaching from a session ends its streams**, parked ones included (a RESUME after
+  `session.detach`, even after attaching again, is refused with reason 3). Tono detaches from the
+  session it leaves, so parking works within the selected session only: the terminals of a session
+  left are closed, as before. Keeping recent sessions attached would change who owns their blocks
+  (a detach passes them on), and is left for later.
+- **Measured** on the scratch server over a unix socket: a terminal with 200,000 colored lines
+  (a 12.5 MB snapshot) took 136 ms to open from its snapshot, and 9 ms to resume. After 65 s away
+  it was restored afresh.
+
 ## Not decided
 
-- Whether a fresh HELLO for a block whose stream is parked is refused with reason 2 ("send a
-  RESUME, which replaces it") or ends the parked stream ("To start over… send a HELLO"). The
-  server's notes say both; phase 1 finds out against a scratch server and handles either.
-- The close status used to park. Anything but 1000 parks; 1001 (going away) is the first choice.
 - Whether five warm terminals are too many for one thread. Phase 3 measures it, and parks the
   third most recent tab instead if the tab on screen drops frames.
 
 ## Phases
 
-1. **Parking and resuming.** `RexTerminalStream`: reconnect token, byte count, RESUME. `TerminalSession`:
+1. **Parking and resuming** (done, 2026-12-11). `RexTerminalStream`: reconnect token, byte count, RESUME. `TerminalSession`:
    park and resume, and resume after a drop. `RexHost`: the tab left is parked instead of closed,
    and resumed when shown again within 60 s; a recency list; the parked cap. This also mends
    dropped data connections, which today always start afresh (backlog-044, "No RESUME").
