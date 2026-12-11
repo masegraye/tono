@@ -80,6 +80,13 @@ task test                    # everything that runs here: JVM and Android
 The Android tests need the Android SDK licence to be accepted on the machine. `./kotlin test -p jvm` also renders
 every tab of the showcase offscreen into `build/showcase-renders/`.
 
+## The debug log in a file
+
+`TONO_DEBUG_LOG=<file> tono` adds every line of the debug log (Ctrl+\`) to that file as well, with the time, so
+that what happened on another machine can be read afterwards. It holds connections, events, and each terminal's
+story: opened, restored from a snapshot of so many bytes, shown from warm or parked, parked, resumed, let go and
+why. Never what is typed.
+
 ## Measuring scrolling
 
 Scrolling can be measured as it happens, from the turn of the wheel to the frame that shows its effect. Start the

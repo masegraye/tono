@@ -1287,13 +1287,18 @@ class RexHost(
         fun take(blockId: String): TerminalSession? {
             val terminal = pool.remove(blockId) ?: return null
             if (terminal.sessionId == sessionId && terminal.status.value !is TerminalSession.Status.Ended) return terminal
-            letGo(terminal)
+            letGo(terminal, if (terminal.sessionId != sessionId) "its session isn't shown" else "it ended (${(terminal.status.value as? TerminalSession.Status.Ended)?.reason})")
             return null
         }
 
         val terminals = HashMap<String, TerminalSession>()
         for (blockId in visible) {
-            val terminal = take(blockId) ?: openTerminal(connection, endpoint, sessionId ?: continue, blockId, drawn = true)
+            val wasActive = blockId in current.terminals
+            val terminal = take(blockId) ?: run {
+                log.add(saved.label, "${short(blockId)} shown, opening: nothing kept for it")
+                openTerminal(connection, endpoint, sessionId ?: continue, blockId, drawn = true)
+            }
+            if (!wasActive) before[blockId]?.let { log.add(saved.label, "${short(blockId)} shown from ${it.level.name.lowercase()}, ${terminal.status.value}") }
             if (terminal.parked) log.add(saved.label, "${short(blockId)} resuming")
             terminal.resume()
             terminal.draw(true)
@@ -1312,7 +1317,7 @@ class RexHost(
                 existing ?: continue // never opened: there is nothing to park
                 val since = before[blockId]?.takeIf { it.level == TabLevel.Parked }?.since ?: now
                 if (now - since >= keeping.parkedMillis) {
-                    letGo(existing)
+                    letGo(existing, "parked too long")
                     continue
                 }
                 existing.draw(false)
@@ -1324,14 +1329,15 @@ class RexHost(
                 }
             }
         }
-        pool.values.forEach(::letGo)
+        pool.values.forEach { letGo(it, "its tab is off") }
         publishKept()
         // Only what holds this lock changes the terminals, so nothing is lost by setting them.
         mutableState.update { it.copy(terminals = terminals) }
     }
 
     /** Closes a terminal, keeping its last frame for the next one of its block. Holds [terminalsLock]. */
-    private fun letGo(terminal: TerminalSession) {
+    private fun letGo(terminal: TerminalSession, why: String) {
+        log.add(saved.label, "${short(terminal.blockId)} let go: $why")
         terminal.frame.value?.let { frame ->
             lastFrames.remove(terminal.blockId)
             lastFrames[terminal.blockId] = frame
@@ -1347,8 +1353,7 @@ class RexHost(
         val stale = kept.filterValues { it.level == TabLevel.Parked && now - it.since >= keeping.parkedMillis }
         for ((blockId, entry) in stale) {
             kept.remove(blockId)
-            letGo(entry.terminal)
-            log.add(saved.label, "${short(blockId)} let go after being parked")
+            letGo(entry.terminal, "parked for ${keeping.parkedMillis / 1000} s")
         }
         publishKept()
     }
@@ -1363,8 +1368,8 @@ class RexHost(
 
     /** Lets go of every terminal, on screen or kept: the session they were in is no longer shown, or the connection is lost. */
     private suspend fun closeTerminals() = terminalsLock.withLock {
-        state.value.terminals.values.forEach(::letGo)
-        kept.values.forEach { letGo(it.terminal) }
+        state.value.terminals.values.forEach { letGo(it, "the session left, or the connection lost") }
+        kept.values.forEach { letGo(it.terminal, "the session left, or the connection lost") }
         kept.clear()
         publishKept()
         mutableState.update { it.copy(terminals = emptyMap()) }

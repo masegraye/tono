@@ -27,6 +27,8 @@ import java.nio.file.Path
 
 /**
  * Options:
+ * - `TONO_DEBUG_LOG=<file>` in the environment: add the debug log's lines to that file as well,
+ *   for a problem seen on another machine.
  * - `--workspace <file>`: keep settings and state together in this one file, and read and
  *   write nothing in the usual places (on Linux `~/.config/tono/settings.json` and
  *   `~/.local/state/tono/state.json`). For tests, demos and a second profile.
@@ -50,6 +52,15 @@ fun main(args: Array<String>) {
     // Connecting starts here, before the window exists: every configured server at once.
     val connections = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val client = RexClient(connections, workspace)
+    // The debug log, written to a file as well, while TONO_DEBUG_LOG names one: for a problem seen on another machine.
+    System.getenv("TONO_DEBUG_LOG")?.takeIf { it.isNotEmpty() }?.let { path ->
+        val out = java.io.File(path).apply { parentFile?.mkdirs() }.let { java.io.PrintWriter(java.io.FileWriter(it, true), true) }
+        val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(java.time.ZoneId.systemDefault())
+        out.println("--- tono started ${java.time.Instant.now()}")
+        client.log.sink = { entry ->
+            synchronized(out) { out.println("${clock.format(java.time.Instant.ofEpochMilli(entry.timeMillis))} ${entry.source}${if (entry.isError) " !" else ""} ${entry.message}") }
+        }
+    }
 
     application {
         val tono = rememberTono(client, settingsInOwnWindow = true)
