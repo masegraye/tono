@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | in-progress |
+| Status | done |
 | Promoted from | backlog-035 |
 | Builds on | backlog-044 (one stream per terminal, refusals asked again) |
 | Asked for by | Mase, 2026-12-11 ("every tab switch forces a long recovery"; 685: yes) |
@@ -132,10 +132,50 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
   (a 12.5 MB snapshot) took 136 ms to open from its snapshot, and 9 ms to resume. After 65 s away
   it was restored afresh.
 
+## Found in phases 2 and 3
+
+- **Levels are per session.** Since detaching ends a session's streams (phase 1), the recency
+  list still spans sessions, but only the selected session's tabs are kept warm or parked. A
+  session's tabs go off when another session is shown, keeping their last frames, which are
+  shown faded when it is shown again.
+- **Neighbours don't take a warm place.** The three warm recent tabs are counted after the
+  neighbours, so up to five tabs are warm, as the spec said. A tab that is a neighbour and recent
+  is counted once.
+- **The panes a zoom hides** in the tab on screen are kept warm, not parked.
+- **A last frame is kept for every terminal let go**, the 48 most recent, and also when the
+  control connection drops: after a reconnect, each tab shows its last frame faded while it is
+  restored. A closed block's frame is forgotten.
+- **A frame restored afresh** (a resume refused) keeps the terminal's own last frame up, faded,
+  too: whatever isn't live and has a frame is drawn faded.
+- **Five warm terminals on one thread are not too many.** `WarmLoadMeasureTest` scrolls the
+  terminal on screen a row at a time and times the wait for the frame that shows it, with the five
+  warm terminals quiet and then printing (JVM, a stand-in server, 2026-12-11):
+
+  | Warm output, in all | median | p90 | p99 | worst |
+  |---|---|---|---|---|
+  | none | 0.71 ms | 1.21 ms | 1.75 ms | 6.67 ms |
+  | 0.5 MB/s | 0.46 ms | 0.80 ms | 1.09 ms | 1.68 ms |
+  | 5 MB/s | 0.13 ms | 0.28 ms | 0.62 ms | 0.65 ms |
+  | 37.8 MB/s (as fast as they could) | 0.08 ms | 0.17 ms | 0.41 ms | 0.53 ms |
+
+  An undrawn terminal takes 128 KiB at a time and then yields the thread, and draws nothing.
+  (Faster under load because the thread is never asleep.) The stand-in's terminals are 40×5, so
+  the frames drawn here cost less than a full-size one; the share of the thread warm terminals
+  take doesn't depend on that. ScrollTelemetry in the real app, over a real link, is still to do.
+- **Seen.** The faded frame in an offscreen render test (`StaleFrameRenderTest`) and in the desktop
+  app on a nested display against a scratch server behind a link slowed to 1.5 MB/s: after a
+  reconnect, and for a tab let go after 60 s, the 12.5 MB terminal showed its last frame faded with
+  "Restoring…" for the seconds the snapshot took ([designs/last-frame-faded-desktop.png](designs/last-frame-faded-desktop.png)).
+  Going back to a tab that was warm was instant. The web app, built and run against a scratch
+  server in headless Chromium, showed its terminal live and warmed the neighbouring tab; switching
+  tabs by key wasn't driven there.
+
 ## Not decided
 
-- Whether five warm terminals are too many for one thread. Phase 3 measures it, and parks the
-  third most recent tab instead if the tab on screen drops frames.
+- Whether to stay attached to recently shown sessions, so their tabs can be kept too. A detach
+  passes on the blocks the client owned, so staying attached changes who sizes them.
+- Whether Rex's server should take a RESUME count short of what it sent, as its notes say. If it
+  does, a terminal busy as it is parked would resume instead of restoring afresh.
 
 ## Phases
 
@@ -143,9 +183,9 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
    park and resume, and resume after a drop. `RexHost`: the tab left is parked instead of closed,
    and resumed when shown again within 60 s; a recency list; the parked cap. This also mends
    dropped data connections, which today always start afresh (backlog-044, "No RESUME").
-2. **The last frame, faded.** A tab that is off but was shown keeps its last frame and shows it
+2. **The last frame, faded** (done, 2026-12-11). A tab that is off but was shown keeps its last frame and shows it
    faded while its snapshot comes.
-3. **Warm tabs.** The recency list and neighbours decide which terminals stay open; warm terminals
+3. **Warm tabs** (done, 2026-12-11). The recency list and neighbours decide which terminals stay open; warm terminals
    take output without drawing; the half-second wait before warming neighbours.
 
 Each phase leaves both apps working and adds a line under Unreleased in `CHANGELOG.md`.

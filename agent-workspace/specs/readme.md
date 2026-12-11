@@ -26,4 +26,4 @@ Each spec says which backlog entries it was promoted from, and those entries poi
 | # | Spec | Status |
 |---|------|--------|
 | 001 | [spec-001-settings-window](spec-001-settings-window/spec.md): a settings window, its own on the desktop, a panel in the web app | done |
-| 002 | [spec-002-tabs-ready-to-show](spec-002-tabs-ready-to-show/spec.md): tabs kept active, warm, parked or off, so going back to one doesn't fetch it again | in-progress |
+| 002 | [spec-002-tabs-ready-to-show](spec-002-tabs-ready-to-show/spec.md): tabs kept active, warm, parked or off, so going back to one doesn't fetch it again | done |

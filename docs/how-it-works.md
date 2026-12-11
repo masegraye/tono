@@ -91,21 +91,28 @@ says so.
 Tono retries a dropped control connection and reloads everything when it comes back, and every terminal with it.
 
 A terminal's stream starts with a snapshot of the whole terminal, its scrollback and the images in it, which on a
-remote host can take seconds. So Tono avoids fetching it twice (spec-002):
+remote host can take seconds. So Tono keeps the tabs you're likely to go back to ready, at one of four levels
+(spec-002), worked out again each time the tab on screen changes:
 
-- **The tab you leave is parked.** Its terminals keep their local copy, and their data connections are closed in a
-  way that leaves the stream waiting on the server, which holds it, and what its program writes, for 60 seconds.
-  Going back within that time sends a RESUME, and the server sends only what was missed. Tono keeps up to six tabs
-  parked, the most recently shown, and lets a parked one go after the 60 seconds, when its terminal closes, or when
-  you go to another session: leaving a session detaches from it, which ends its streams.
-- **A data connection that drops by itself is resumed** the same way, if the server still holds it.
-- **When a stream can't be resumed** (the server let it go, or it was busy as it was parked; see below), it is
-  opened afresh from a new snapshot. The last frame stays up, under "Restoring…", while that comes.
+- **Active:** the tab on screen.
+- **Warm:** your three most recently shown tabs, and the tabs either side of the one on screen, once it has been
+  there half a second (so flicking through tabs doesn't open each one passed). Their terminals stay connected and
+  take in their programs' output, a little at a time so they don't hold up the one you're using, but draw
+  nothing. Showing one is instant.
+- **Parked:** the next six most recent. Their data connections are closed in a way that leaves the stream waiting
+  on the server, which holds it, and what its program writes, for 60 seconds. Going back within that time sends a
+  RESUME, and the server sends only what was missed.
+- **Off:** every other tab, and parked ones after their 60 seconds. Their terminals are closed. Going back opens
+  one afresh from a new snapshot, and meanwhile the tab shows its last frame, faded, under "Restoring…".
+
+Only the selected session's tabs are kept: going to another session detaches from the one you leave, which ends
+its streams on the server. A data connection that drops by itself is resumed the same way as a parked one.
 
 A RESUME has to count every byte the server sent on the stream's connections, or the server refuses it. Output on
 its way as a connection closes can be lost (a browser drops it), so a terminal that was printing at that moment is
-restored afresh rather than resumed. The code is `Link` in [TerminalSession.kt](../rex/src/TerminalSession.kt) and
-`matchTerminals` in [RexHost.kt](../rex/src/RexHost.kt).
+restored afresh rather than resumed. The code is `Link` in [TerminalSession.kt](../rex/src/TerminalSession.kt),
+`matchTerminals` in [RexHost.kt](../rex/src/RexHost.kt) and `tabLevels` in
+[TabLevels.kt](../rex/src/TabLevels.kt).
 
 A machine that goes to sleep doesn't close its connections, so they look open for as long as nobody writes to them.
 To catch this, Tono asks a server for its status once it has been silent for ten seconds. Any reply counts. If

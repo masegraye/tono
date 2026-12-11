@@ -17,3 +17,4 @@ Each handoff covers:
 |------|----------|
 | 2026-12-11 | [handoff-2026-12-11-tabs-ready-to-show](handoff-2026-12-11-tabs-ready-to-show.md): why tab switches are slow on remote hosts; spec-002 phase 1 is next |
 | 2026-12-11 | [handoff-2026-12-11-2-spec-002-phase-1](handoff-2026-12-11-2-spec-002-phase-1.md): tabs left are parked and resumed; what the scratch server showed; phases 2 and 3 next |
+| 2026-12-11 | [handoff-2026-12-11-3-spec-002-done](handoff-2026-12-11-3-spec-002-done.md): warm tabs and faded last frames; spec-002 done; what was seen and measured |
