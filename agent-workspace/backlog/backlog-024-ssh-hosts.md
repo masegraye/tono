@@ -23,6 +23,8 @@ Rex Rune's way, in `docs/hosts.md`: `ssh -L` to a private local socket, never pr
 
 When there is a machine to reach that way.
 
+Also informed by inv-004. The `rex` CLI forwards the socket when it can and otherwise falls back to `rex __internal dial-stdio` over a plain `ssh` exec. Docker Sandboxes (`ssh <name>.sbx`) refuse Unix-socket forwards, so dial-stdio is the mode that reaches them.
+
 ## Not known yet
 
 On the web the page's server would have to make the forward.
