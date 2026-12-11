@@ -49,7 +49,7 @@ import kotlinx.serialization.json.putJsonObject
 import org.example.kotlintest.ghostty.GhosttyTerminal
 
 /**
- * A stand-in Rex server with real sockets: one session with a tab for each of its blocks, each
+ * A stand-in Rex server with real sockets: one session (or more) with a tab for each of its blocks, each
  * tab a single terminal, whose streams keep the protocol's rules for resuming as a scratch Rex
  * server was seen to: a stream closed with anything but 1000, or dropped, waits for a RESUME
  * that carries its latest token and the count of every byte sent (fewer is refused with
@@ -57,11 +57,28 @@ import org.example.kotlintest.ghostty.GhosttyTerminal
  */
 internal class StandInRexServer(
     private val blocks: List<String> = listOf("block:1", "block:2", "block:3"),
+    /** More sessions, `session:2` on, each with a tab for each of its blocks: `window:<session>.<n>`. */
+    private val moreSessions: List<List<String>> = emptyList(),
     /** How long a parked stream is held, as the WELCOME says. */
     private val resumeWindowMillis: Int = 60_000,
 ) : AutoCloseable {
     val sessionId = "session:1"
     val windows = blocks.indices.map { "window:${it + 1}" }
+
+    /** Every session's id, and its tabs and their blocks in order. */
+    private val sessionBlocks: Map<String, List<String>> = buildMap {
+        put(sessionId, blocks)
+        moreSessions.forEachIndexed { index, more -> put("session:${index + 2}", more) }
+    }
+    private fun windowsOf(session: String) = sessionBlocks.getValue(session).indices.map { if (session == sessionId) "window:${it + 1}" else "window:${session.substringAfter(':')}.${it + 1}" }
+    /** The tabs of session [number] (1 is [sessionId]). */
+    fun windowsOf(number: Int) = windowsOf("session:$number")
+    private fun sessionOf(block: String) = sessionBlocks.entries.first { block in it.value }.key
+
+    /** What the client asked of sessions, in order: `attach session:2`, `disown session:1`, `detach session:1`. */
+    val sessionCalls = CopyOnWriteArrayList<String>()
+    /** The sessions the client is attached to. */
+    val attached: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Every opening of a data connection, in order: the block, "hello" or "resume <count>", and the reason it was refused for, or null. */
     val openings = CopyOnWriteArrayList<Triple<String, String, Int?>>()
@@ -122,9 +139,10 @@ internal class StandInRexServer(
     private val tickets = ConcurrentHashMap<String, String>()
     private val ticketNumbers = AtomicInteger()
     private val layout = Mutex()
-    private var active = windows.first()
+    private val actives = HashMap<String, String>().apply { for (session in sessionBlocks.keys) put(session, windowsOf(session).first()) }
     private var revision = 1L
     private val closedBlocks = ConcurrentHashMap.newKeySet<String>()
+    private val detached = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile private var control: DefaultWebSocketServerSession? = null
 
     private val engine = embeddedServer(CIO, port = 0, host = "127.0.0.1") {
@@ -174,16 +192,16 @@ internal class StandInRexServer(
         }
         val control = control ?: return
         layout.withLock { revision++ }
-        control.send(Frame.Text(sessionEvent("block_closed") { put("block_id", block) }.toString()))
-        control.send(Frame.Text(sessionEvent("session_view_changed") { put("revision", revision) }.toString()))
+        control.send(Frame.Text(sessionEvent("block_closed", sessionOf(block)) { put("block_id", block) }.toString()))
+        control.send(Frame.Text(sessionEvent("session_view_changed", sessionOf(block)) { put("revision", revision) }.toString()))
     }
 
-    private fun sessionEvent(type: String, fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
+    private fun sessionEvent(type: String, session: String = sessionId, fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
         put("type", "event")
         putJsonObject("payload") {
             put("type", "session_event")
             putJsonObject("payload") {
-                put("session_id", sessionId)
+                put("session_id", session)
                 putJsonObject("event") {
                     put("type", type)
                     putJsonObject("payload", fields)
@@ -207,13 +225,14 @@ internal class StandInRexServer(
         }
     }
 
-    private fun view() = buildJsonObject {
+    private fun view(session: String = sessionId) = buildJsonObject {
+        val windows = windowsOf(session)
         put("revision", revision)
-        put("session_id", sessionId)
-        put("label", "stand-in")
-        put("active_window_id", active)
+        put("session_id", session)
+        put("label", if (session == sessionId) "stand-in" else "stand-in $session")
+        put("active_window_id", actives.getValue(session))
         putJsonArray("windows") {
-            for ((index, block) in blocks.withIndex()) {
+            for ((index, block) in sessionBlocks.getValue(session).withIndex()) {
                 if (block in closedBlocks) continue
                 add(buildJsonObject {
                     put("window_id", windows[index])
@@ -263,15 +282,39 @@ internal class StandInRexServer(
                     "session.bootstrap" -> buildJsonObject {
                         put("client_id", "client:1")
                         putJsonObject("attach_all") {
-                            putJsonArray("sessions") { add(buildJsonObject { put("session_id", sessionId); put("label", "stand-in") }) }
+                            putJsonArray("sessions") {
+                                for (session in sessionBlocks.keys) add(buildJsonObject { put("session_id", session); put("label", if (session == sessionId) "stand-in" else "stand-in $session") })
+                            }
                         }
                     }
-                    "session.attach" -> buildJsonObject { put("view", view()) }
-                    "session.view" -> view()
+                    "session.list" -> buildJsonObject {
+                        putJsonArray("sessions") {
+                            for (session in sessionBlocks.keys) add(buildJsonObject { put("session_id", session); put("label", if (session == sessionId) "stand-in" else "stand-in $session") })
+                        }
+                    }
+                    "session.attach" -> {
+                        val session = payload?.string("session_id") ?: sessionId
+                        sessionCalls += "attach $session"
+                        attached += session
+                        buildJsonObject { put("view", view(session)) }
+                    }
+                    "session.view" -> view(payload?.string("session_id") ?: sessionId)
+                    "session.disown_block" -> {
+                        sessionCalls += "disown ${payload?.string("session_id")}"
+                        EMPTY
+                    }
+                    "session.detach" -> {
+                        val session = payload?.string("session_id") ?: sessionId
+                        sessionCalls += "detach $session"
+                        attached -= session
+                        detached += session
+                        EMPTY
+                    }
                     "session.focus_window" -> {
-                        active = payload?.string("window_id") ?: active
+                        val session = payload?.string("session_id") ?: sessionId
+                        actives[session] = payload?.string("window_id") ?: actives.getValue(session)
                         revision++
-                        event = sessionEvent("session_view_changed") { put("revision", revision) }
+                        event = sessionEvent("session_view_changed", session) { put("revision", revision) }
                         EMPTY
                     }
                     "data.connect" -> {
@@ -291,6 +334,14 @@ internal class StandInRexServer(
                 put("payload", result)
             }.toString()))
             event?.let { send(Frame.Text(it.toString())) }
+            // As the server does: detaching from a session ends its streams, waiting ones too.
+            while (true) {
+                val session = detached.poll() ?: break
+                for (block in sessionBlocks.getValue(session)) {
+                    val stream = streams.remove(block) ?: continue
+                    stream.lock.withLock { stream.socket?.let { runCatching { it.close(CloseReason(CloseReason.Codes.GOING_AWAY, "data provider canceled")) } } }
+                }
+            }
         }
     }
 

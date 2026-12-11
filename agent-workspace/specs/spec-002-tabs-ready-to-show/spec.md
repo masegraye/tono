@@ -172,10 +172,15 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
 
 ## Decided after phase 3
 
-- **Tono stays attached only to the session on screen** ([adr-002](../../decisions/adr-002-attached-only-to-the-session-on-screen.md)).
-  Staying attached to recent sessions, so their tabs could be kept warm or parked too, was considered and
-  turned down: an attached client keeps the blocks it owns there, so with Tono open on several devices, the
-  ones not in use would hold terminals in sessions nobody is looking at through them (Mase, 2026-12-11).
+- **Tabs are kept across the three most recent sessions per host**
+  ([adr-003](../../decisions/adr-003-attached-to-recent-sessions-owning-nothing-there.md), superseding
+  adr-002). A session left is disowned (`session.disown_block`), not detached from: Tono gives up its
+  terminals there, so other devices keep them, and stays attached, so its streams go on. adr-002 had
+  kept tabs within the session on screen only; Mase's debug log showed a 42 MB tab refetched, 45 s,
+  on going to another session on the same host and back.
+- **The tab on screen is restored first.** No warm terminal is opened while a terminal is restoring;
+  then they are opened one at a time, neighbours first, then by recency. In the same log, the tab
+  on screen shared the link with a 36 MB warm tab's snapshot, both times.
 
 ## Changed after Mase's first use (2026-12-11)
 

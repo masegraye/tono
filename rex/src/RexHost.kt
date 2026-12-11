@@ -251,6 +251,8 @@ class RexHost(
     /** The tab on screen as [matchTerminals] last saw it, and since when. */
     @Volatile private var activeTab: TabKey? = null
     private var activeSince = 0L
+    /** How many warm terminals are waiting for the one restoring to be done (see [matchTerminals]). */
+    @Volatile private var warmWaiting = 0
     /** Waits to warm the neighbours of the tab on screen. */
     private var neighbourWait: Job? = null
 
@@ -262,6 +264,12 @@ class RexHost(
     internal val parkedBlocks: Set<String> get() = keptNow.filterValues { it == TabLevel.Parked }.keys
     internal val warmBlocks: Set<String> get() = keptNow.filterValues { it == TabLevel.Warm }.keys
     @Volatile private var keptNow = emptyMap<String, TabLevel>()
+    /** The sessions this connection is attached to, least recently shown first: the one shown and the others kept (see [attach]). */
+    private val attached = ArrayList<String>()
+    private val attachedLock = Any()
+    private fun attachedSessions(): Set<String> = locked(attachedLock) { attached.toSet() }
+    /** Forgets the attachments: the connection they were made on is gone, or the session is. */
+    private fun forgetAttached(sessionId: String? = null) = locked(attachedLock) { if (sessionId == null) attached.clear() else attached.remove(sessionId) }
     /** The terminal kept out of sight for [blockId], if there is one. For tests. */
     internal fun keptTerminal(blockId: String): TerminalSession? = keptTerminalsNow[blockId]
     @Volatile private var keptTerminalsNow = emptyMap<String, TerminalSession>()
@@ -1039,6 +1047,7 @@ class RexHost(
             statusRecords.clear()
             statusRead.clear()
             copies.forget()
+            forgetAttached()
             closeTerminals()
             mutableState.update { it.lost(reason) }
             val delayMillis = RETRY_DELAYS_MILLIS[minOf(attempt++, RETRY_DELAYS_MILLIS.lastIndex)]
@@ -1115,12 +1124,33 @@ class RexHost(
         return matches.singleOrNull()?.id ?: sessions.firstOrNull()?.id
     }
 
+    /**
+     * Shows a session. The one left is not detached from but disowned: this client gives up its
+     * terminals there, and leaves the line for them, so other clients keep them as a detach
+     * would let them; but it stays attached, so the streams of its tabs kept warm or parked go
+     * on (detaching ends them). The [TabKeeping.attachedSessions] most recently shown stay
+     * attached, and the one before those is detached from (spec-002, adr-003).
+     */
     private suspend fun attach(connection: RexControl, sessionId: String) {
         val previous = state.value.selectedSessionId
         if (previous != null && previous != sessionId) {
-            runCatching { connection.call("session.detach", buildJsonObject { put("session_id", previous) }) }
+            runCatching { connection.call("session.disown_block", buildJsonObject { put("session_id", previous) }) }
+                .onFailure { log.add(saved.label, "couldn't give up the terminals of ${short(previous)}: ${it.message}", isError = true) }
+            val left = state.value.views[previous]?.windows.orEmpty().flatMap { it.panes }.map { it.blockId }.toSet()
+            claimed.removeAll(left)
+            claimedInFront.removeAll(left)
         }
         val response = connection.call("session.attach", buildJsonObject { put("session_id", sessionId) })
+        val dropped = locked(attachedLock) {
+            attached.remove(sessionId)
+            attached.add(sessionId)
+            val excess = attached.size - keeping.attachedSessions.coerceAtLeast(1)
+            attached.take(excess.coerceAtLeast(0)).also { attached.removeAll(it.toSet()) }
+        }
+        for (old in dropped) {
+            runCatching { connection.call("session.detach", buildJsonObject { put("session_id", old) }) }
+            log.add(saved.label, "detached from ${short(old)}: shown less recently than the ${keeping.attachedSessions} kept")
+        }
         val view = parseSessionView(response.obj("view") ?: response)
         mutableState.update { it.copy(selectedSessionId = sessionId) }
         log.add(saved.label, "attached to ${view.label}: ${view.windows.size} tab${if (view.windows.size == 1) "" else "s"}, revision ${view.revision}")
@@ -1262,11 +1292,14 @@ class RexHost(
             }
         }
         tab?.let(recentTabs::shown)
-        // Tabs of this session that have closed are no longer to be gone back to.
-        if (view != null) recentTabs.order.filter { it.sessionId == sessionId && view.windows.none { w -> w.id == it.windowId } }.forEach(recentTabs::forget)
+        // Tabs that have closed are no longer to be gone back to.
+        recentTabs.order.filter { key -> current.views[key.sessionId]?.windows?.none { it.id == key.windowId } == true }.forEach(recentTabs::forget)
         val neighbours = if (tab != null && view != null && keeping.warmNeighbours && now - activeSince >= keeping.neighbourWaitMillis)
             neighboursOf(view.windows.map { it.id }, tab.windowId).map { TabKey(tab.sessionId, it) } else emptyList()
-        val levels = tabLevels(recentTabs.order.filter { it.sessionId == sessionId }, tab, neighbours, keeping)
+        // Tabs are kept in the sessions this connection is attached to: the one shown and those shown just before it.
+        // A tab of a session detached from has no stream to keep.
+        val attachedNow = attachedSessions() + listOfNotNull(sessionId)
+        val levels = tabLevels(recentTabs.order.filter { it.sessionId in attachedNow }, tab, neighbours, keeping)
 
         val zoomed = window?.zoomedBlockId
         val visible = window?.panes.orEmpty().filter { it.isTerminal && (zoomed == null || it.blockId == zoomed) }.map { it.blockId }
@@ -1275,7 +1308,7 @@ class RexHost(
         if (tab != null && window != null) window.panes.filter { it.isTerminal && it.blockId !in visible }.forEach { wanted[it.blockId] = tab to TabLevel.Warm }
         for ((key, level) in levels) {
             if (level != TabLevel.Warm && level != TabLevel.Parked) continue
-            val panes = view?.windows?.firstOrNull { it.id == key.windowId }?.panes ?: continue
+            val panes = current.views[key.sessionId]?.windows?.firstOrNull { it.id == key.windowId }?.panes ?: continue
             panes.filter { it.isTerminal && it.blockId !in visible && it.blockId !in wanted }.forEach { wanted[it.blockId] = key to level }
         }
 
@@ -1286,8 +1319,8 @@ class RexHost(
         kept.clear()
         fun take(blockId: String): TerminalSession? {
             val terminal = pool.remove(blockId) ?: return null
-            if (terminal.sessionId == sessionId && terminal.status.value !is TerminalSession.Status.Ended) return terminal
-            letGo(terminal, if (terminal.sessionId != sessionId) "its session isn't shown" else "it ended (${(terminal.status.value as? TerminalSession.Status.Ended)?.reason})")
+            if (terminal.sessionId in attachedNow && terminal.status.value !is TerminalSession.Status.Ended) return terminal
+            letGo(terminal, if (terminal.sessionId !in attachedNow) "its session was detached from" else "it ended (${(terminal.status.value as? TerminalSession.Status.Ended)?.reason})")
             return null
         }
 
@@ -1304,11 +1337,20 @@ class RexHost(
             terminal.draw(true)
             terminals[blockId] = terminal
         }
+        // The tab on screen goes first: no warm terminal is opened until its terminals are restored, and then
+        // one at a time, most likely to be shown next first, so that none shares the link with another's snapshot.
+        fun restoring(terminal: TerminalSession) = terminal.status.value == TerminalSession.Status.Connecting
+        var opening = terminals.values.any(::restoring) || kept.values.any { restoring(it.terminal) }
+        var deferred = 0
         for ((blockId, place) in wanted) {
             val (key, level) = place
             val existing = take(blockId)
             if (level == TabLevel.Warm) {
-                val terminal = existing ?: openTerminal(connection, endpoint, sessionId ?: continue, blockId, drawn = false)
+                if (existing == null && opening) {
+                    deferred++
+                    continue
+                }
+                val terminal = existing ?: openTerminal(connection, endpoint, key.sessionId, blockId, drawn = false).also { opening = true }
                 terminal.draw(false)
                 if (terminal.parked) log.add(saved.label, "${short(blockId)} resuming, warm")
                 terminal.resume()
@@ -1330,6 +1372,8 @@ class RexHost(
             }
         }
         pool.values.forEach { letGo(it, "its tab is off") }
+        if (deferred > 0 && deferred != warmWaiting) log.add(saved.label, "$deferred warm terminal${if (deferred == 1) "" else "s"} to open once the one restoring is done")
+        warmWaiting = deferred
         publishKept()
         // Only what holds this lock changes the terminals, so nothing is lost by setting them.
         mutableState.update { it.copy(terminals = terminals) }
@@ -1376,7 +1420,7 @@ class RexHost(
     }
 
     /** Opens a terminal, showing the last frame of the one before it, if one was kept, until its snapshot is restored. Holds [terminalsLock]. */
-    private fun openTerminal(connection: RexControl, endpoint: RexEndpoint, sessionId: String, blockId: String, drawn: Boolean) =
+    private fun openTerminal(connection: RexControl, endpoint: RexEndpoint, sessionId: String, blockId: String, drawn: Boolean): TerminalSession =
         TerminalSession(
             sessionId, blockId, scope, terminalColors,
             log = { log.add(saved.label, "${short(blockId)} $it") },
@@ -1386,6 +1430,9 @@ class RexHost(
             drawn = drawn,
             parkQuietMillis = keeping.parkQuietMillis,
             parkHoldMillis = keeping.parkHoldMillis,
+            // Restored: the next warm terminal waiting for the link may be opened (see matchTerminals). Only then,
+            // since matching again also opens afresh a terminal on screen that ended, which may be refused again.
+            onLive = { if (warmWaiting > 0) act(null) { control: RexControl -> matchTerminals(control, endpoint) } },
         ) {
             val ticket = connection.call("data.connect", buildJsonObject {
                 put("session_id", sessionId)
@@ -1450,6 +1497,7 @@ class RexHost(
                     state.copy(sessions = sessions, views = state.views.filterKeys { id -> sessions.any { it.id == id } }, shownWindows = state.shownWindows - gone.toSet())
                 }
                 gone.forEach { onTabShown(it, null) }
+                for (session in attachedSessions()) if (sessions.none { it.id == session }) forgetAttached(session)
                 if (sessions.none { it.id == state.value.selectedSessionId }) {
                     // The session being shown is gone. Show its neighbour rather than nothing:
                     // the one that came after it in the list, or the one before if it was last.

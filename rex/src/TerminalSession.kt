@@ -75,6 +75,8 @@ class TerminalSession internal constructor(
     private val parkQuietMillis: Long = PARK_QUIET_MILLIS,
     /** How long a terminal asked to [park] may go on taking output before it is parked all the same. */
     private val parkHoldMillis: Long = PARK_HOLD_MILLIS,
+    /** Called each time the terminal has been restored and is live. */
+    private val onLive: () -> Unit = {},
     private val open: suspend () -> RexTerminalStream,
 ) {
     sealed interface Status {
@@ -566,6 +568,7 @@ class TerminalSession internal constructor(
             bracketedPaste = terminal.bracketedPaste
             mutableSearch.value?.let { searching.find(live, it.query) } // a search left open before starting afresh
             mutableStatus.value = Status.Live
+            onLive()
 
             // What has happened that no frame has been read for yet, and the soonest the next may be read.
             var owed = false

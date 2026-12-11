@@ -107,8 +107,13 @@ remote host can take seconds. So Tono keeps the tabs you're likely to go back to
 - **Off:** every other tab, and parked ones after their 60 seconds. Their terminals are closed. Going back opens
   one afresh from a new snapshot, and meanwhile the tab shows its last frame, faded, under "Restoring…".
 
-Only the selected session's tabs are kept: going to another session detaches from the one you leave, which ends
-its streams on the server. A data connection that drops by itself is resumed the same way as a parked one.
+Tabs are kept across the three sessions most recently shown on each host. Going to another session gives up Tono's
+terminals in the one you leave (`session.disown_block`), so your other devices keep them, but Tono stays attached
+to it, which keeps its streams alive. Showing a fourth session detaches from the least recent, which ends its
+streams on the server. A data connection that drops by itself is resumed the same way as a parked one.
+
+The tab on screen goes first: while a terminal is restoring, no warm one is opened, and then they are opened one
+at a time, so a big warm tab's snapshot never shares the link with the one you're waiting for.
 
 A RESUME has to count every byte the server sent on the stream's connections, or the server refuses it. Output on
 its way as a connection closes can be lost (a browser drops it), so a terminal that was printing at that moment is

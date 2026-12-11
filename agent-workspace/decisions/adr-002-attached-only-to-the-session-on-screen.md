@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | accepted |
+| Status | superseded by [adr-003](adr-003-attached-to-recent-sessions-owning-nothing-there.md) |
 | Date | 2026-12-11 |
-| Decided by | Mase |
+| Decided by | not Mase, as first recorded: an agent's proposal (see adr-003) |
 | Informed by | spec-002 (tabs ready to show again), its "Found in phase 1" |
 
 ## Context

@@ -3,7 +3,7 @@ package org.example.kotlintest.rex
 /** A tab, wherever it is: a session's window. */
 data class TabKey(val sessionId: String, val windowId: String)
 
-/** How ready a tab's terminals are kept to be shown again (spec-002). */
+/** How ready a tab's terminals are kept to be shown again (spec-002). Across the sessions a client stays attached to. */
 enum class TabLevel {
     /** On screen: its terminals' streams are open and drawn. */
     Active,
@@ -38,6 +38,12 @@ data class TabKeeping(
     val parkQuietMillis: Long = 1_500,
     /** How long a terminal that never stops printing is kept before it is parked all the same. */
     val parkHoldMillis: Long = 30_000,
+    /**
+     * How many sessions this client stays attached to: the one shown and those shown just before
+     * it. Their tabs are kept as the shown session's are; a session detached from loses its
+     * streams. A session left is disowned, so other clients keep its terminals (adr-003).
+     */
+    val attachedSessions: Int = 3,
 )
 
 /**
