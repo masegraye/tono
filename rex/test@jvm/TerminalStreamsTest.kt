@@ -53,7 +53,8 @@ class TerminalStreamsTest {
     /**
      * One session with a tab for each of [blocks], each tab a single terminal. It keeps the
      * rule under test: one stream of a block at a time, and REJECT with reason 2 for another.
-     * A stream is welcomed and then sent nothing, so its terminal stays "restoring".
+     * A stream is welcomed and then sent nothing, so its terminal stays "restoring". One closed
+     * with anything but 1000 waits for a RESUME, which its WELCOME's token is the block's name for.
      */
     private class StandInServer(private val blocks: List<String> = listOf("block:1", "block:2")) : AutoCloseable {
         val sessionId = "session:1"
@@ -70,6 +71,8 @@ class TerminalStreamsTest {
         val refusals: List<Pair<String, Int?>> get() = answers.filter { it.second != null }
 
         private val streams = ConcurrentHashMap<String, Unit>()
+        /** The blocks whose stream was parked, and waits for a RESUME. */
+        val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private val tickets = ConcurrentHashMap<String, String>()
         private val ticketNumbers = AtomicInteger()
         private val layout = Mutex()
@@ -183,8 +186,11 @@ class TerminalStreamsTest {
         }
 
         private suspend fun DefaultWebSocketServerSession.data() {
-            val hello = (incoming.receive() as Frame.Binary).readBytes()
-            val block = tickets.remove(Base64.getUrlEncoder().withoutPadding().encodeToString(hello.copyOfRange(1, 17)))
+            val opening = (incoming.receive() as Frame.Binary).readBytes()
+            val resuming = opening[0].toInt() == 0x02
+            // A RESUME names its stream by the token its WELCOME carried: here, the block's name.
+            val block = if (resuming) opening.copyOfRange(1, 17).decodeToString().trimEnd('\u0000').takeIf { it in waiting }
+                else tickets.remove(Base64.getUrlEncoder().withoutPadding().encodeToString(opening.copyOfRange(1, 17)))
             val reason = when {
                 block == null -> 1
                 refuseNext.isNotEmpty() -> refuseNext.removeAt(0)
@@ -197,10 +203,18 @@ class TerminalStreamsTest {
                 close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "data handshake rejected"))
                 return
             }
+            block!!
+            waiting.remove(block) // a HELLO for a stream that waits ends it and starts another; a RESUME carries it on
             try {
-                send(Frame.Binary(true, ByteArray(32).also { it[0] = 0x81.toByte(); it[24] = 7 }))
+                send(Frame.Binary(true, ByteArray(32).also {
+                    it[0] = 0x81.toByte()
+                    block.encodeToByteArray().copyInto(it, 1)
+                    it[24] = 7
+                }))
                 for (frame in incoming) { /* until the client closes or drops it */ }
             } finally {
+                // Closed with anything but 1000, the stream waits to be resumed.
+                if (closeReason.await()?.code != CloseReason.Codes.NORMAL.code) waiting += block
                 streams.remove(block)
             }
         }
@@ -244,6 +258,7 @@ class TerminalStreamsTest {
         assertEquals(emptyList(), server.refusals.distinct(), "no stream was asked for while this client still had one of the same terminal")
         assertTrue(settled, "only the terminal of the tab on screen has a stream: ${server.open}")
         assertEquals(setOf("block:1"), host.state.value.terminals.keys)
+        assertEquals(setOf("block:2"), host.parkedBlocks, "the other is parked, once")
 
         // And the terminal of the other tab can still be opened: nothing lost has kept hold of it.
         host.showTab(server.sessionId, server.windows[1])

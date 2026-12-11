@@ -58,6 +58,11 @@ class TerminalSession internal constructor(
      * makes this client the terminal's owner, as typing does.
      */
     private val onInput: (data: String, claims: Boolean) -> Unit = { _, _ -> },
+    /**
+     * Carries a parked or dropped stream on, on a new connection (see [RexTerminalStream.resume]).
+     * Without it, such a stream is always started afresh.
+     */
+    private val resumeStream: (suspend (token: ByteArray, used: Long) -> RexTerminalStream)? = null,
     private val open: suspend () -> RexTerminalStream,
 ) {
     sealed interface Status {
@@ -287,18 +292,169 @@ class TerminalSession internal constructor(
 
     fun close() = job.cancel()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    /**
+     * Lets the stream go without ending it: the server holds it, and whatever the program
+     * writes meanwhile, for about a minute (see [RexTerminalStream.park]). The local terminal
+     * stays as it is. [resume] picks it up again; nothing is drawn meanwhile.
+     *
+     * A terminal still waiting for its snapshot is parked once the snapshot has come.
+     */
+    fun park() {
+        parkWanted = true
+        lifecycle.trySend(Unit)
+    }
+
+    /**
+     * Follows the stream again after [park]: only what was missed is sent, if the server
+     * still holds the stream. If it doesn't, the terminal is restored afresh from a new
+     * snapshot, and says it is [Status.Connecting] meanwhile, its last frame still up.
+     */
+    fun resume() {
+        parkWanted = false
+        lifecycle.trySend(Unit)
+    }
+
+    /** Whether the terminal has been asked to [park], and not to [resume] since. */
+    val parked: Boolean get() = parkWanted
+
+    @Volatile private var parkWanted = false
+    /** Nudged whenever [parkWanted] changes. Only the latest wish counts, so quick changes are taken as one. */
+    private val lifecycle = Channel<Unit>(Channel.CONFLATED)
+
+    /** How a stream's following came to a stop. */
+    private sealed interface Stop {
+        /** The stream ended: the terminal is through. */
+        class Ended(val status: Status.Ended) : Stop
+        /** The stream can't be carried on: start a new one, from a new snapshot. */
+        class Afresh(val why: String) : Stop
+    }
+
+    /** Thrown to stop following the stream, from wherever that is found out. */
+    private class Stopped(val stop: Stop) : Exception()
+
     private suspend fun run() {
+        try {
+            loadGhostty() // in a browser the terminal library has to be fetched before its first use
+            while (true) {
+                when (val stop = follow()) {
+                    is Stop.Ended -> {
+                        log("stream ended: ${stop.status.reason}")
+                        mutableStatus.value = stop.status
+                        return
+                    }
+                    is Stop.Afresh -> {
+                        log("starting afresh: ${stop.why}")
+                        mutableStatus.value = Status.Connecting // the last frame stays up meanwhile
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            log("stream failed: ${failure.message ?: failure}")
+            mutableStatus.value = Status.Ended(failure.message ?: failure.toString())
+        } finally {
+            mutableLink.value = null
+        }
+    }
+
+    /**
+     * One stream, through every connection it has: parked and resumed as asked ([park],
+     * [resume]), and resumed when a connection drops by itself. Lives on the terminal's thread.
+     */
+    private inner class Link(first: RexTerminalStream) {
+        /** The connection being read, or null while parked. */
+        var stream: RexTerminalStream? = first
+            private set
+        val nonce = first.nonce
+        /** Every stream byte taken from every connection of the stream, the snapshot included: what a RESUME says. */
+        var used = 0L
+        private var token = first.token
+        private var resumeWindowMillis = first.resumeWindowMillis
+        private var parkedAt = 0L
+        /** Resumes after a dropped connection with nothing received since: a stream that keeps dropping is begun again. */
+        private var emptyResumes = 0
+
+        /** Notes [bytes] taken from the stream and used. */
+        fun took(bytes: Int) {
+            used += bytes
+            if (bytes > 0) emptyResumes = 0
+        }
+
+        /**
+         * Parks or resumes, as [parkWanted] now says. Chunks that arrived and weren't taken
+         * aren't counted, and are sent again on resuming.
+         */
+        suspend fun settle() {
+            val current = stream
+            if (parkWanted && current != null) {
+                current.park()
+                stream = null
+                parkedAt = nowMillis()
+                log("parked after $used bytes")
+            } else if (!parkWanted && current == null) {
+                // A little short of the server's time, for the time a RESUME takes to get there.
+                if (nowMillis() - parkedAt > resumeWindowMillis - minOf(RESUME_MARGIN_MILLIS, resumeWindowMillis / 4)) throw Stopped(Stop.Afresh("parked too long"))
+                stream = resumed() ?: throw Stopped(Stop.Afresh("the parked stream couldn't be resumed"))
+            }
+        }
+
+        /** The connection was closed under it, by the server or by the network: ends, resumes or begins again, as the close says. */
+        suspend fun dropped() {
+            val reading = stream ?: return
+            stream = null
+            val reason = runCatching { reading.closeReason() }.getOrNull()
+            val code = reason?.code
+            if (reason != null && code in ENDING_CLOSES) throw Stopped(Stop.Ended(Status.Ended(
+                reason = reason.message.ifEmpty { null } ?: "The terminal stream ended",
+                blockClosed = code == CLOSE_BLOCK_CLOSED,
+            )))
+            if (code == CLOSE_RECONNECT_REQUIRED) throw Stopped(Stop.Afresh("the server asked for a new stream"))
+            // Dropped, by the network or for not answering: carry on where it left off, unless it is parked meanwhile.
+            log("the connection dropped${reason?.let { " (${it.code}${it.message.ifEmpty { null }?.let { m -> " $m" } ?: ""})" } ?: ""}")
+            parkedAt = nowMillis()
+            if (parkWanted) return
+            if (++emptyResumes > MAX_EMPTY_RESUMES) throw Stopped(Stop.Afresh("the connection keeps dropping"))
+            stream = resumed() ?: throw Stopped(Stop.Afresh("the dropped stream couldn't be resumed"))
+        }
+
+        /** Carries the stream on, on a new connection. Null if the server won't. */
+        private suspend fun resumed(): RexTerminalStream? {
+            val resume = resumeStream ?: return null
+            return try {
+                resume(token, used).also {
+                    token = it.token
+                    resumeWindowMillis = it.resumeWindowMillis
+                    log("resumed after $used bytes")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                log("couldn't resume: ${failure.message ?: failure}")
+                null
+            }
+        }
+
+        /** Ends the stream on the server, if a connection to it is open. */
+        suspend fun close() { stream?.close() }
+    }
+
+    /**
+     * Opens a stream, restores a local terminal from its snapshot and keeps it in step, through
+     * any number of parks and resumes and dropped connections, until the stream ends or has
+     * to be started again.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun follow(): Stop {
         var terminal: GhosttyTerminal? = null
         var selection: GhosttySelection? = null
         var renderer: GhosttyRenderer? = null
         var mouse: GhosttyMouse? = null
-        var stream: RexTerminalStream? = null
+        var link: Link? = null
         val searching = TerminalSearching(mutableSearch)
         try {
-            loadGhostty() // in a browser the terminal library has to be fetched before its first use
-            stream = openPatiently()
-            val snapshot = receiveSnapshot(stream)
+            link = Link(openPatiently())
+            val snapshot = receiveSnapshot(link)
             val restored = GhosttyTerminal.restore(snapshot)
             terminal = restored.terminal
             renderer = GhosttyRenderer()
@@ -321,7 +477,8 @@ class TerminalSession internal constructor(
             log("restored from a ${restored.snapshotBytes}-byte snapshot at ${terminal.columns}×${terminal.rows}")
 
             val live = terminal
-            val scanner = RexStreamScanner(stream.nonce)
+            // Kept across parks and resumes, with any part of a message it holds: those bytes were counted as used.
+            val scanner = RexStreamScanner(link.nonce)
             // Measuring (ScrollTelemetry) is decided once, when the terminal opens, like the noting of its stream.
             val measuring = ScrollTelemetry.enabled
             val marks = ScrollTelemetry.Marks()
@@ -334,6 +491,7 @@ class TerminalSession internal constructor(
             apply(snapshot, restored.snapshotBytes)
             mutableFrame.value = renderer.render(terminal).scrolled(pointer.scrolled)
             bracketedPaste = terminal.bracketedPaste
+            mutableSearch.value?.let { searching.find(live, it.query) } // a search left open before starting afresh
             mutableStatus.value = Status.Live
 
             // What has happened that no frame has been read for yet, and the soonest the next may be read.
@@ -345,9 +503,15 @@ class TerminalSession internal constructor(
             var sleptAt = 0L
             while (true) {
                 if (measuring) ScrollTelemetry.terminalBusySince = 0
-                val more = select {
-                    stream.frames.onReceiveCatching { result ->
-                        val frame = result.getOrNull() ?: return@onReceiveCatching false
+                var dropped = false
+                var nudged = false
+                val reading = link.stream
+                select {
+                    if (reading != null) reading.frames.onReceiveCatching { result ->
+                        val frame = result.getOrNull() ?: run {
+                            dropped = true
+                            return@onReceiveCatching
+                        }
                         output = true
                         val began = if (measuring) ScrollTelemetry.micros().also { ScrollTelemetry.terminalBusySince = it } else 0L
                         var chunks = 0
@@ -361,21 +525,22 @@ class TerminalSession internal constructor(
                         // Take whatever else has already arrived, so a burst of output is drawn once.
                         var budget = DRAIN_BYTES
                         while (budget > 0) {
-                            val next = stream.frames.tryReceive().getOrNull() as? Frame.Binary ?: break
+                            val next = reading.frames.tryReceive().getOrNull() as? Frame.Binary ?: break
                             val bytes = next.readBytes()
                             apply(bytes, 0)
                             budget -= bytes.size
                             chunks++
                             fed += bytes.size
                         }
+                        link.took(fed)
                         if (measuring) {
                             if (!owed) turn.wokeAt = began
                             turn.output = true
-                            ScrollTelemetry.fed(this@TerminalSession, stream, chunks, fed, ScrollTelemetry.micros() - began, marks.syncBegins, marks.syncEnds, marks.drawn)
+                            ScrollTelemetry.fed(this@TerminalSession, reading, chunks, fed, ScrollTelemetry.micros() - began, marks.syncBegins, marks.syncEnds, marks.drawn)
                             marks.clear()
                         }
-                        true
                     }
+                    lifecycle.onReceive { nudged = true }
                     commands.onReceive { command ->
                         val began = if (measuring) ScrollTelemetry.micros().also { ScrollTelemetry.terminalBusySince = it } else 0L
                         var done = 1
@@ -394,26 +559,28 @@ class TerminalSession internal constructor(
                             turn.commands += done
                             ScrollTelemetry.commandsDone(this@TerminalSession, done, ScrollTelemetry.micros() - began)
                         }
-                        true
                     }
                     // A frame is owed, and it is too soon after the last or the program is in the middle of drawing: when it no longer is.
                     if (owed) {
                         val until = if (heldSince >= 0) maxOf(dueAt, heldSince + SYNCHRONIZED_UPDATE_MICROS) else dueAt
-                        onTimeout(((until - elapsedMicros() + 999) / 1000).coerceAtLeast(0)) { true }
+                        onTimeout(((until - elapsedMicros() + 999) / 1000).coerceAtLeast(0)) { }
                     } else if (searching.behind) {
                         // A long history is searched a little at a time, between frames.
-                        onTimeout(0) { true }
+                        onTimeout(0) { }
                     }
                     // Held past the top or bottom edge while selecting: a row at a time, until it isn't.
                     if (pointer.scrollingAt != null) {
                         onTimeout((scrollNextMillis - nowMillis()).coerceAtLeast(0)) {
                             scrollNextMillis = nowMillis() + AUTOSCROLL_MILLIS
                             pointer.scroll(live)
-                            true
                         }
                     }
                 }
-                if (!more) break
+                if (dropped) link.dropped()
+                if (dropped || nudged) {
+                    link.settle()
+                    continue
+                }
                 // Whatever just happened may have changed what there is to find, or where it is in the view.
                 searching.refresh()
                 bracketedPaste = terminal.bracketedPaste
@@ -453,21 +620,10 @@ class TerminalSession internal constructor(
                 output = false
                 dueAt = elapsedMicros() + FRAME_INTERVAL_MILLIS * 1000
             }
-            val reason = stream.closeReason()
-            val ended = Status.Ended(
-                reason = reason?.message?.ifEmpty { null } ?: "The terminal stream ended",
-                blockClosed = reason?.code == CLOSE_BLOCK_CLOSED,
-            )
-            log("stream ended: ${ended.reason}")
-            mutableStatus.value = ended
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            log("stream failed: ${failure.message ?: failure}")
-            mutableStatus.value = Status.Ended(failure.message ?: failure.toString())
+        } catch (stopped: Stopped) {
+            return stopped.stop
         } finally {
-            mutableLink.value = null
-            withContext(NonCancellable) { stream?.close() }
+            withContext(NonCancellable) { link?.close() }
             renderer?.close()
             mouse?.close()
             searching.close() // before the terminal, like the selection
@@ -500,22 +656,38 @@ class TerminalSession internal constructor(
         }
     }
 
-    /** Collects stream bytes until the whole snapshot has arrived. More may follow it in the result. */
-    private suspend fun receiveSnapshot(stream: RexTerminalStream): ByteArray {
+    /**
+     * Collects stream bytes until the whole snapshot has arrived. More may follow it in the
+     * result, all of it counted in [link]. A terminal parked meanwhile is parked partway
+     * through its snapshot, and resumed for the rest.
+     */
+    private suspend fun receiveSnapshot(link: Link): ByteArray {
         val received = ByteCollector()
-        var chunks = 0
+        val end = SnapshotEnd()
+        link.settle() // parked before the stream had even opened
         while (true) {
-            val frame = withTimeoutOrNull(SNAPSHOT_TIMEOUT_MILLIS) { stream.frames.receiveCatching().getOrNull() }
-                ?: error("The terminal's snapshot didn't arrive")
-            if (frame !is Frame.Binary) continue
-            ScrollTelemetry.taken(stream)
-            received.write(frame.readBytes())
-            // Walking the records from the start is too slow to do for every chunk of a large
-            // snapshot, so only look every so often and whenever the stream pauses.
-            if (++chunks % 64 == 0 || received.size < 1_000_000 || stream.idle) {
-                val bytes = received.toByteArray()
-                if (snapshotLength(bytes, bytes.size) != null) return bytes
+            val reading = link.stream
+            var dropped = false
+            var nudged = false
+            var bytes: ByteArray? = null
+            select {
+                if (reading != null) {
+                    reading.frames.onReceiveCatching { result ->
+                        val frame = result.getOrNull()
+                        if (frame == null) dropped = true else if (frame is Frame.Binary) bytes = frame.readBytes()
+                    }
+                    onTimeout(SNAPSHOT_TIMEOUT_MILLIS) { error("The terminal's snapshot didn't arrive") }
+                }
+                lifecycle.onReceive { nudged = true }
             }
+            bytes?.let {
+                ScrollTelemetry.taken(reading!!)
+                received.write(it)
+                link.took(it.size)
+                if (end.feed(it) != null) return received.toByteArray()
+            }
+            if (dropped) link.dropped()
+            if (dropped || nudged) link.settle()
         }
     }
 
@@ -582,6 +754,14 @@ class TerminalSession internal constructor(
         /** How many things asked of the terminal are done before a frame is drawn, when that many are waiting. */
         const val DRAIN_COMMANDS = 256
         const val CLOSE_BLOCK_CLOSED: Short = 4000
+        /** Start a new stream with a new ticket: the server couldn't keep what piled up, or won't resume this one. */
+        const val CLOSE_RECONNECT_REQUIRED: Short = 1013
+        /** Closes that end the stream for good: normal (it ended), the block closed, no such data source, the block failed. */
+        val ENDING_CLOSES = setOf<Short>(1000, CLOSE_BLOCK_CLOSED, 1008, 1011)
+        /** How long before the server's time is up a parked stream is no longer resumed but started afresh. */
+        const val RESUME_MARGIN_MILLIS = 2_000L
+        /** How many times in a row a dropped connection is resumed with nothing coming through, before the stream is begun again. */
+        const val MAX_EMPTY_RESUMES = 3
         /** How long between rows while a selection is dragged past the top or bottom edge. */
         const val AUTOSCROLL_MILLIS = 30L
         const val SELECTION_TIMEOUT_MILLIS = 1_000L

@@ -56,30 +56,56 @@ class RexStreamRefused(val reason: Int?) : RuntimeException("The server refused 
  */
 class RexTerminalStream private constructor(
     private val socket: DefaultClientWebSocketSession,
-    /** Marks the server's own messages in the stream. */
+    /** Marks the server's own messages in the stream. The same on every connection of a stream. */
     val nonce: ULong,
+    /** What a RESUME names this stream by. Each WELCOME brings a new one, and only the latest works. */
+    internal val token: ByteArray,
+    /** How long the server holds the stream for a RESUME once this connection is parked or drops. */
+    val resumeWindowMillis: Long,
 ) {
     companion object {
         const val SUBPROTOCOL = "rex.data.terminal.v1"
 
         /** Opens the stream that [ticket] (from `data.connect`) was issued for. A ticket works once. */
         suspend fun open(client: HttpClient, endpoint: RexEndpoint, ticket: String, timeoutMillis: Long = 10_000): RexTerminalStream {
+            val ticketBytes = decodeBase64Url(ticket)
+            check(ticketBytes.size == 16) { "A ticket is 16 bytes, got ${ticketBytes.size}" }
+            return handshake(client, endpoint, byteArrayOf(HELLO) + ticketBytes, timeoutMillis)
+        }
+
+        /**
+         * Carries on a stream whose connection was parked or dropped, on a new connection: the
+         * server sends on from the first byte not [used], with no snapshot. [token] is the one
+         * from the stream's latest WELCOME, and [used] counts every stream byte taken from
+         * every connection of the stream so far, its snapshot included. A wrong count ends the
+         * stream on the server. Needs no ticket.
+         */
+        suspend fun resume(client: HttpClient, endpoint: RexEndpoint, token: ByteArray, used: Long, timeoutMillis: Long = 10_000): RexTerminalStream {
+            check(token.size == 16) { "A reconnect token is 16 bytes, got ${token.size}" }
+            val count = ByteArray(8) { index -> (used ushr (8 * index)).toByte() }
+            return handshake(client, endpoint, byteArrayOf(RESUME) + token + count, timeoutMillis)
+        }
+
+        private suspend fun handshake(client: HttpClient, endpoint: RexEndpoint, opening: ByteArray, timeoutMillis: Long): RexTerminalStream {
             val socket = within(timeoutMillis) { client.rexWebSocket(endpoint, "/api/data", SUBPROTOCOL) }
             return socket.orDrop {
-                val ticketBytes = decodeBase64Url(ticket)
-                check(ticketBytes.size == 16) { "A ticket is 16 bytes, got ${ticketBytes.size}" }
-                socket.send(Frame.Binary(true, byteArrayOf(HELLO) + ticketBytes))
-
+                socket.send(Frame.Binary(true, opening))
                 val answer = (within(timeoutMillis) { socket.incoming.receive() } as? Frame.Binary)?.readBytes()
                     ?: error("The server didn't answer the data handshake")
                 if (answer.isNotEmpty() && answer[0] == REJECT) throw RexStreamRefused(answer.getOrNull(1)?.toInt()?.and(0xFF))
                 // WELCOME: 0x81, 16-byte reconnect token, 3 zero bytes, u32 resume window (ms), u64 nonce
                 check(answer.size == 32 && answer[0] == WELCOME) { "Unexpected data handshake answer of ${answer.size} bytes" }
-                RexTerminalStream(socket, nonce = littleEndian(answer, 24, 8).toULong())
+                RexTerminalStream(
+                    socket,
+                    nonce = littleEndian(answer, 24, 8).toULong(),
+                    token = answer.copyOfRange(1, 17),
+                    resumeWindowMillis = littleEndian(answer, 20, 4),
+                )
             }
         }
 
         private const val HELLO: Byte = 0x01
+        private const val RESUME: Byte = 0x02
         private const val WELCOME: Byte = 0x81.toByte()
         private const val REJECT: Byte = 0x82.toByte()
     }
@@ -118,6 +144,13 @@ class RexTerminalStream private constructor(
 
     /** Closing with a normal status ends the stream on the server. */
     suspend fun close() = runCatching { socket.close(CloseReason(CloseReason.Codes.NORMAL, "")) }
+
+    /**
+     * Closes this connection without ending the stream: the server holds it, and what its
+     * program writes meanwhile, for [resumeWindowMillis], for a [resume]. Chunks that had
+     * arrived and weren't taken from [frames] are sent again then.
+     */
+    suspend fun park() = runCatching { socket.close(CloseReason(CloseReason.Codes.GOING_AWAY, "parked")) }
 }
 
 /**
@@ -202,18 +235,57 @@ internal class RexStreamScanner(nonce: ULong) {
  * bytes are needed. A snapshot is a 10-byte envelope (`GHOSTSNP` and a version) followed by
  * records of `tag: u16, length: u32, crc: u32, payload`, ending with a FINISH record.
  */
-internal fun snapshotLength(buffer: ByteArray, size: Int): Int? {
-    if (size < SNAPSHOT_ENVELOPE_BYTES) return null
-    require(buffer.decodeToString(0, 8) == "GHOSTSNP") { "The stream doesn't start with a Ghostty snapshot" }
-    var position = SNAPSHOT_ENVELOPE_BYTES
-    while (size - position >= RECORD_HEADER_BYTES) {
-        val tag = littleEndian(buffer, position, 2).toInt()
-        val end = position + RECORD_HEADER_BYTES + littleEndian(buffer, position + 2, 4)
-        if (end > size) return null
-        position = end.toInt()
-        if (tag == RECORD_TAG_FINISH) return position
+internal fun snapshotLength(buffer: ByteArray, size: Int): Int? =
+    SnapshotEnd().feed(buffer, 0, size)?.toInt()
+
+/**
+ * Finds where a Ghostty snapshot ends as its bytes arrive, a chunk at a time, reading each
+ * byte once: walking the records from the start for every chunk made a large snapshot on a
+ * slow link cost the square of its size.
+ */
+internal class SnapshotEnd {
+    /** Bytes fed so far. */
+    private var seen = 0L
+    /** The envelope, then each record's header, as they come; then how much of the record's payload is still to come. */
+    private var header = ByteArray(RECORD_HEADER_BYTES)
+    private var headerFill = 0
+    private var envelope = ByteArray(SNAPSHOT_ENVELOPE_BYTES)
+    private var envelopeFill = 0
+    private var payloadLeft = 0L
+    private var finishing = false
+
+    /**
+     * Takes [length] more bytes from [chunk] at [offset]. Returns the snapshot's length,
+     * counted from its first byte, once its last has been fed, or null while more are needed.
+     */
+    fun feed(chunk: ByteArray, offset: Int = 0, length: Int = chunk.size - offset): Long? {
+        var at = offset
+        val end = offset + length
+        while (at < end) {
+            when {
+                envelopeFill < SNAPSHOT_ENVELOPE_BYTES -> {
+                    envelope[envelopeFill++] = chunk[at++]
+                    if (envelopeFill == 8) require(envelope.decodeToString(0, 8) == "GHOSTSNP") { "The stream doesn't start with a Ghostty snapshot" }
+                }
+                payloadLeft > 0 -> {
+                    val skip = minOf(payloadLeft, (end - at).toLong()).toInt()
+                    at += skip
+                    payloadLeft -= skip
+                }
+                else -> {
+                    header[headerFill++] = chunk[at++]
+                    if (headerFill == RECORD_HEADER_BYTES) {
+                        headerFill = 0
+                        finishing = littleEndian(header, 0, 2).toInt() == RECORD_TAG_FINISH
+                        payloadLeft = littleEndian(header, 2, 4)
+                    }
+                }
+            }
+            if (finishing && payloadLeft == 0L && headerFill == 0) return seen + (at - offset)
+        }
+        seen += length
+        return null
     }
-    return null
 }
 
 private const val SNAPSHOT_ENVELOPE_BYTES = 10
