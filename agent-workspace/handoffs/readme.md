@@ -15,4 +15,4 @@ Each handoff covers:
 
 | Date | Document |
 |------|----------|
-| | _none yet_ |
+| 2026-12-11 | [handoff-2026-12-11-tabs-ready-to-show](handoff-2026-12-11-tabs-ready-to-show.md): why tab switches are slow on remote hosts; spec-002 phase 1 is next |

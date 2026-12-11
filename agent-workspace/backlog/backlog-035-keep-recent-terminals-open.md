@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | captured |
+| Status | promoted to spec-002 |
 | Area | Reading a terminal |
 | Size | medium |
 | Source | seen while filming the launch film |
