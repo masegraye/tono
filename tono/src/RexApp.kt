@@ -951,36 +951,34 @@ private fun Pane(pane: PaneView, terminal: TerminalSession?, focused: Boolean, a
             terminal == null -> Notice("Opening…")
             else -> {
                 val status by terminal.status.collectAsState()
-                TerminalView(
-                    terminal = terminal,
-                    focused = focused,
-                    onFocusRequested = onFocus,
-                    // Never while something is open over the terminals: whatever the keyboard
-                    // focus says, what is typed then is meant for the thing on top, and a
-                    // key sent here would be typed into a shell and claim its terminal.
-                    onKey = { if (!ui.overlayOpen) host.sendKey(pane.blockId, it) },
-                    onText = { if (!ui.overlayOpen) host.typeText(pane.blockId, it) },
-                    onDesiredGrid = { host.setDesiredGrid(pane.blockId, it) },
-                    onPointerOver = { host.pointerOver(pane.blockId) },
-                    fontSize = ui.fontSize.sp,
-                    // A font being tried in its picker is drawn, and no size is asked of the server for it.
-                    holdGrid = ui.appearance.tryingFont,
-                    focusRequests = ui.focusRequests,
-                    controlHeld = ui.controlHeld,
-                    onOpenLink = { url -> openLink(url) { message, isError -> ui.client.log.add("links", message, isError = isError) } },
-                    // A pane with a name has it in this corner, which the search bar goes under.
-                    topEndInset = if (pane.name != null) PANE_NAME_INSET else 0.dp,
-                    middlePastes = ui.middlePastes,
-                    smoothScrolling = ui.smoothScrolling,
-                    onSelected = { ui.selectionFinished(terminal) },
-                    onMiddlePaste = { ui.pastePrimarySelection(host, pane.blockId) },
-                    onMenu = { at -> ui.openPaneMenu(host, pane.blockId, at + Offset(paneMargin, paneMargin)) },
-                )
-                when (val current = status) {
-                    TerminalSession.Status.Connecting -> Notice("Restoring…")
-                    is TerminalSession.Status.Retrying -> Notice("${current.reason}. Trying again…")
-                    is TerminalSession.Status.Ended -> Notice(current.reason)
-                    TerminalSession.Status.Live -> {}
+                val frame by terminal.frame.collectAsState()
+                TerminalWithStatus(status, hasFrame = frame != null) { faded ->
+                    TerminalView(
+                        terminal = terminal,
+                        focused = focused,
+                        onFocusRequested = onFocus,
+                        // Never while something is open over the terminals: whatever the keyboard
+                        // focus says, what is typed then is meant for the thing on top, and a
+                        // key sent here would be typed into a shell and claim its terminal.
+                        onKey = { if (!ui.overlayOpen) host.sendKey(pane.blockId, it) },
+                        onText = { if (!ui.overlayOpen) host.typeText(pane.blockId, it) },
+                        onDesiredGrid = { host.setDesiredGrid(pane.blockId, it) },
+                        onPointerOver = { host.pointerOver(pane.blockId) },
+                        fontSize = ui.fontSize.sp,
+                        // A font being tried in its picker is drawn, and no size is asked of the server for it.
+                        holdGrid = ui.appearance.tryingFont,
+                        focusRequests = ui.focusRequests,
+                        controlHeld = ui.controlHeld,
+                        onOpenLink = { url -> openLink(url) { message, isError -> ui.client.log.add("links", message, isError = isError) } },
+                        // A pane with a name has it in this corner, which the search bar goes under.
+                        topEndInset = if (pane.name != null) PANE_NAME_INSET else 0.dp,
+                        middlePastes = ui.middlePastes,
+                        smoothScrolling = ui.smoothScrolling,
+                        onSelected = { ui.selectionFinished(terminal) },
+                        onMiddlePaste = { ui.pastePrimarySelection(host, pane.blockId) },
+                        onMenu = { at -> ui.openPaneMenu(host, pane.blockId, at + Offset(paneMargin, paneMargin)) },
+                        modifier = faded,
+                    )
                 }
             }
         }
@@ -1041,6 +1039,38 @@ private fun Notice(text: String) {
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+/**
+ * A terminal, given by [view], and over it what it is waiting for, if it isn't live. While it
+ * has a frame to show that isn't live (the last one a terminal of its block drew, or its own
+ * before it was restored afresh), [view] is asked to draw it faded, with the modifier it is
+ * given, and the message sits on a chip over it (spec-002).
+ */
+@Composable
+internal fun TerminalWithStatus(status: TerminalSession.Status, hasFrame: Boolean, view: @Composable (faded: Modifier) -> Unit) {
+    val stale = status != TerminalSession.Status.Live && hasFrame
+    view(if (stale) Modifier.alpha(STALE_FRAME_ALPHA) else Modifier)
+    val text = when (status) {
+        TerminalSession.Status.Connecting -> "Restoring…"
+        is TerminalSession.Status.Retrying -> "${status.reason}. Trying again…"
+        is TerminalSession.Status.Ended -> status.reason
+        TerminalSession.Status.Live -> return
+    }
+    if (!stale) return Notice(text)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant, shadowElevation = 2.dp) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/** How much of a terminal's last frame shows while the terminal is restored under it. */
+internal const val STALE_FRAME_ALPHA = 0.35f
 
 /** The panel the terminals are on: how round its corners are, and how far it stands off the window's edges. */
 private val PANEL_CORNER = 10.dp
