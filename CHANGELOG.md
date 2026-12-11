@@ -9,6 +9,7 @@ Everything since the repository was first published.
 ### Added
 
 - **Select and copy text.** Drag to select, double-click for a word, triple-click for a line; Ctrl+Shift+C copies and Ctrl+Shift+A selects everything. Shift+drag selects even over a program that uses the mouse.
+- **Omarchy's universal copy and paste.** Super+C copies a terminal selection and Super+V pastes, alongside Ctrl+Shift+C and Ctrl+Shift+V. Ctrl+Insert and Shift+Insert copy and paste too.
 - **Copy on Selection and Primary Selection**, both off by default. With Primary Selection on, the middle button pastes what was last selected. In a browser, which has no primary selection, the clipboard stands in for it.
 - **Paste or drop files and images.** Pasting a screenshot or dropping files on a pane uploads them to the terminal's machine and types their paths, ready for a coding agent.
 - **Open links** with Ctrl+click, whether a program marked them as links or they're plain text. Holding Ctrl underlines a link and shows where it really goes. Only web and mail links are opened.

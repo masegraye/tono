@@ -25,6 +25,11 @@ task install
 | The app, the terminal library, and a link to the Java that runs them | `~/.local/share/tono` |
 | An entry for the app launcher, and its icon | `~/.local/share/applications`, `~/.local/share/icons` |
 
+On Omarchy, installing also tags Tono's windows as terminals in `~/.config/hypr/hyprland.lua`, so the desktop's
+universal **Super+C** and **Super+V** copy and paste in a pane. The addition is marked `tono terminal`, the previous
+file is backed up beside it, and **Ctrl+Shift+C** and **Ctrl+Shift+V** keep working too. (Earlier versions of Omarchy send
+**Ctrl+Insert** and **Shift+Insert** for them, which Tono takes as copy and paste as well.)
+
 The first build downloads Ghostty's source and builds its terminal core, which takes about two minutes. Later builds
 skip that step.
 
@@ -59,7 +64,8 @@ Quit Tono before you update, then open it again.
 task uninstall
 ```
 
-That removes the command, the app, the launcher entry and the icons. Your settings and state are left in place.
+That removes the command, the app, the launcher entry, the icons and Tono's marked addition to the Hyprland
+configuration. Your settings and state are left in place.
 To remove them too:
 
 ```sh

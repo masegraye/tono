@@ -426,7 +426,9 @@ internal fun clientActions(): List<ClientAction> = buildList {
         val owner = host ?: return@ClientAction
         if (paneMenu == null) openPaneMenu(owner, blockId, at = null) else closePaneMenu()
     })
-    add(ClientAction("pane.paste", "Paste into Pane", "Pane", "clipboard insert", keys = listOf("ctrl+shift+v"), available = hasTerminal) {
+    // Shift+Insert and Control+Insert as well, as in most terminals: some versions of Omarchy turn
+    // Super+V and Super+C into them for a window tagged as a terminal (packaging/omarchy-terminal).
+    add(ClientAction("pane.paste", "Paste into Pane", "Pane", "clipboard insert", keys = listOf("ctrl+shift+v", "shift+insert"), available = hasTerminal) {
         val blockId = focusedBlockId ?: return@ClientAction
         val owner = host ?: return@ClientAction
         // A browser hands the clipboard over only when it is ready to, so this doesn't wait.
@@ -451,7 +453,7 @@ internal fun clientActions(): List<ClientAction> = buildList {
     add(ClientAction("pane.go_to_directory", "Go to Directory…", "Pane", "cd folder change directory browse path", available = hasTerminal) {
         palette = PaletteMode.GoToDirectory
     })
-    add(ClientAction("pane.copy", "Copy from Pane", "Pane", "copy selection clipboard text terminal", keys = listOf("ctrl+shift+c"), available = hasTerminal) {
+    add(ClientAction("pane.copy", "Copy from Pane", "Pane", "copy selection clipboard text terminal", keys = listOf("ctrl+shift+c", "ctrl+insert"), available = hasTerminal) {
         val terminal = focusedTerminal ?: return@ClientAction
         scope?.launch {
             val text = terminal.selectedText()

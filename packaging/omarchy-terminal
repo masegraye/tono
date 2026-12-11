@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Marks Tono's windows as terminals for Omarchy's universal copy/paste shortcuts.
+# Omarchy turns Super+C/V into a terminal's copy and paste keys only for a window with that tag:
+# Ctrl+Shift+C/V in Omarchy 4.5, Ctrl+Insert and Shift+Insert in earlier versions. Tono takes both.
+set -euo pipefail
+
+hyprland="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua"
+begin='-- >>> tono terminal'
+end='-- <<< tono terminal'
+
+case "${1:-}" in
+  install)
+    # Leave other desktops, and a Hyprland configuration that isn't Omarchy's, alone.
+    [[ -f "${OMARCHY_PATH:-/usr/share/omarchy}/default/hypr/bindings/clipboard.lua" && -f "$hyprland" ]] || exit 0
+    grep -Fq 'require("default.hypr.omarchy")' "$hyprland" || exit 0
+    grep -Fqx -- "$begin" "$hyprland" && exit 0
+    cp -- "$hyprland" "$hyprland.bak.$(date +%s)"
+    cat >> "$hyprland" <<'EOF'
+
+-- >>> tono terminal
+-- Omarchy's universal copy/paste keys use the terminal shortcuts in Tono.
+o.window("tono", { tag = "+terminal" })
+-- <<< tono terminal
+EOF
+    echo "Enabled Omarchy's Super+C/V for Tono in $hyprland"
+    ;;
+  uninstall)
+    [[ -f "$hyprland" ]] || exit 0
+    grep -Fqx -- "$begin" "$hyprland" && grep -Fqx -- "$end" "$hyprland" || exit 0
+    cp -- "$hyprland" "$hyprland.bak.$(date +%s)"
+    # The block, and the blank line install put before it. Written back in place, so that a
+    # configuration that is a link into someone's dotfiles stays one.
+    kept="$(awk -v begin="$begin" -v end="$end" '
+      $0 == begin { inside = 1; blanks = 0; next }
+      inside { if ($0 == end) inside = 0; next }
+      $0 == "" { blanks++; next }
+      { while (blanks > 0) { print ""; blanks-- } print }
+      END { while (blanks > 0) { print ""; blanks-- } }
+    ' "$hyprland")"
+    printf '%s\n' "$kept" > "$hyprland"
+    ;;
+  *)
+    echo "Usage: $0 install|uninstall" >&2
+    exit 2
+    ;;
+esac

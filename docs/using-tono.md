@@ -204,7 +204,7 @@ place of Cmd, and with Shift added where Ctrl on its own already means something
 | Ctrl+Shift+Enter | Zoom the pane, or restore the layout |
 | Ctrl+Shift+Space, or a right click | The pane's menu |
 | Ctrl+Shift+W / Ctrl+Alt+W | Close the pane / the tab, after asking |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy the selected text / paste text, or upload a copied image or files |
+| Ctrl+Shift+C / Ctrl+Shift+V, Ctrl+Insert / Shift+Insert, or Super+C / Super+V on Omarchy | Copy the selected text / paste text, or upload a copied image or files |
 | Ctrl+Shift+A | Select everything in the terminal, including its history |
 | Ctrl+Alt+I | Insert the path of a file or folder on the terminal's machine |
 | Ctrl+click | Open the link under the pointer |
@@ -401,7 +401,8 @@ the old file again, and you can delete `~/.config/kotlin-test` whenever you like
 
 Drag across a terminal to select text. Double-click selects a word and triple-click a line, and dragging after
 either carries on a word or a line at a time. Dragging past the top or bottom of the terminal scrolls it. Ctrl+Shift+C
-copies what's selected, and Ctrl+Shift+A selects everything, including the history.
+copies what's selected, and Ctrl+Shift+A selects everything, including the history. On Omarchy, Super+C and Super+V
+are the universal copy and paste keys; installing Tono marks its windows as terminals so that they work there too.
 
 A program that uses the mouse itself, such as Neovim, htop or tmux, gets your clicks and drags. Hold Shift while
 you drag to select there anyway.

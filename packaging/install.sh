@@ -25,6 +25,8 @@ ln -sfn "$(dirname "$(dirname "$(command -v java)")")" "$data/jre"
 install -m 755 "$root/packaging/tono" "$bin/tono"
 # An entry for the desktop's app launcher, which finds `tono` on PATH.
 install -D -m 644 "$root/packaging/tono.desktop" "$apps/tono.desktop"
+# Omarchy's universal copy/paste shortcuts treat Tono as the terminal it is.
+"$root/packaging/omarchy-terminal" install
 # Its icon, which the entry asks for by name: the drawing, and pictures of it at the sizes
 # launchers ask for, for those that don't draw.
 install -D -m 644 "$root/packaging/icons/tono.svg" "$icons/scalable/apps/tono.svg"

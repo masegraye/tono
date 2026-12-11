@@ -37,6 +37,15 @@ class RexShortcutsTest {
         assertEquals(KeyChord.parse("ctrl+-"), chord(KeyEvent.VK_MINUS, ctrl, '-'))
         assertEquals(KeyChord("a"), chord(KeyEvent.VK_A, char = 'a'))
         assertEquals(KeyChord("f5"), chord(KeyEvent.VK_F5))
+        assertEquals(KeyChord.parse("ctrl+insert"), chord(KeyEvent.VK_INSERT, ctrl))
+        assertEquals(KeyChord.parse("shift+insert"), chord(KeyEvent.VK_INSERT, shift))
+    }
+
+    @Test
+    fun `copy and paste also answer to Control+Insert and Shift+Insert, which some Omarchy versions send for Super+C and V`() {
+        val actions = clientActions().associateBy { it.name }
+        assertEquals(listOf("ctrl+shift+c", "ctrl+insert"), actions.getValue("pane.copy").keys)
+        assertEquals(listOf("ctrl+shift+v", "shift+insert"), actions.getValue("pane.paste").keys)
     }
 
     @Test
