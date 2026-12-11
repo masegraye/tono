@@ -251,6 +251,13 @@ class RexHost(
     /** The tab on screen as [matchTerminals] last saw it, and since when. */
     @Volatile private var activeTab: TabKey? = null
     private var activeSince = 0L
+    /**
+     * When input was last sent to a program here: keys, text, a paste, a mouse report such as a
+     * turn of the wheel. While it is recent, no warm terminal is opened (see [matchTerminals]).
+     */
+    @Volatile private var lastInputAt = 0L
+    /** Waits for the input to stop, to open the warm terminals that waited for it. */
+    private var inputWait: Job? = null
     /** How many warm terminals are waiting for the one restoring to be done (see [matchTerminals]). */
     @Volatile private var warmWaiting = 0
     /** Waits to warm the neighbours of the tab on screen. */
@@ -705,6 +712,7 @@ class RexHost(
      * takes its size from this client, as it would from any Rex client being typed into.
      */
     fun sendKey(blockId: String, key: RexKey) = act(null) { control ->
+        lastInputAt = nowMillis()
         val current = state.value
         val sessionId = current.selectedSessionId ?: return@act
         if (key.action != RexKey.Action.Release) {
@@ -722,6 +730,7 @@ class RexHost(
     /** Pastes text into a block, bracketed if its program asked for that. */
     fun paste(blockId: String, text: String) = act("paste") { control ->
         if (text.isEmpty()) return@act
+        lastInputAt = nowMillis()
         val current = state.value
         val sessionId = current.selectedSessionId ?: return@act
         val terminal = current.terminals[blockId] ?: return@act
@@ -792,6 +801,7 @@ class RexHost(
      */
     fun typeText(blockId: String, text: String) = act(null) { control ->
         if (text.isEmpty()) return@act
+        lastInputAt = nowMillis()
         val current = state.value
         val sessionId = current.selectedSessionId ?: return@act
         claim(control, sessionId, blockId)
@@ -801,6 +811,7 @@ class RexHost(
 
     /** Sends a terminal's program input that isn't a key press, such as the report of a mouse click. */
     private fun write(sessionId: String, blockId: String, data: String, claims: Boolean) {
+        lastInputAt = nowMillis()
         val seq = ScrollTelemetry.sendQueued(data.length)
         val queued = if (seq != 0) ScrollTelemetry.micros() else 0L
         act(null) { control ->
@@ -1341,12 +1352,18 @@ class RexHost(
         // one at a time, most likely to be shown next first, so that none shares the link with another's snapshot.
         fun restoring(terminal: TerminalSession) = terminal.status.value == TerminalSession.Status.Connecting
         var opening = terminals.values.any(::restoring) || kept.values.any { restoring(it.terminal) }
+        // Nor while you are typing or scrolling into a program: a snapshot can't be paused once it has begun, and on a
+        // slow link the input waited behind one (Mase's scroll recording: 150-790 ms round trips while a warm 21 MB
+        // snapshot came, 10-50 ms once it was done). Restores already under way, such as one of a tab you left
+        // before it was restored, go on: only opening another waits.
+        val sinceInput = now - lastInputAt
+        val typing = sinceInput < keeping.inputQuietMillis
         var deferred = 0
         for ((blockId, place) in wanted) {
             val (key, level) = place
             val existing = take(blockId)
             if (level == TabLevel.Warm) {
-                if (existing == null && opening) {
+                if (existing == null && (opening || typing)) {
                     deferred++
                     continue
                 }
@@ -1372,8 +1389,15 @@ class RexHost(
             }
         }
         pool.values.forEach { letGo(it, "its tab is off") }
-        if (deferred > 0 && deferred != warmWaiting) log.add(saved.label, "$deferred warm terminal${if (deferred == 1) "" else "s"} to open once the one restoring is done")
+        if (deferred > 0 && deferred != warmWaiting) log.add(saved.label, "$deferred warm terminal${if (deferred == 1) "" else "s"} to open once ${if (typing) "the input has stopped" else "the one restoring is done"}")
         warmWaiting = deferred
+        if (deferred > 0 && typing) {
+            inputWait?.cancel()
+            inputWait = scope.launch {
+                delay(keeping.inputQuietMillis - sinceInput + 50)
+                act(null) { control: RexControl -> matchTerminals(control, endpoint) }
+            }
+        }
         publishKept()
         // Only what holds this lock changes the terminals, so nothing is lost by setting them.
         mutableState.update { it.copy(terminals = terminals) }

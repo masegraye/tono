@@ -44,6 +44,11 @@ data class TabKeeping(
      * streams. A session left is disowned, so other clients keep its terminals (adr-003).
      */
     val attachedSessions: Int = 3,
+    /**
+     * How long after input is sent to a program no warm terminal is opened, so that its snapshot
+     * doesn't share the link with the typing or scrolling. Restores under way go on.
+     */
+    val inputQuietMillis: Long = 3_000,
 )
 
 /**

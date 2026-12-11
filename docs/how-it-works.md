@@ -113,7 +113,10 @@ to it, which keeps its streams alive. Showing a fourth session detaches from the
 streams on the server. A data connection that drops by itself is resumed the same way as a parked one.
 
 The tab on screen goes first: while a terminal is restoring, no warm one is opened, and then they are opened one
-at a time, so a big warm tab's snapshot never shares the link with the one you're waiting for.
+at a time, so a big warm tab's snapshot never shares the link with the one you're waiting for. Nor is one opened
+within three seconds of typing, pasting or scrolling into a program, since on a slow link your input would wait
+behind it. A restore already under way goes on in the background, including one of a tab you left before it had
+finished, for as long as that tab stays warm.
 
 A RESUME has to count every byte the server sent on the stream's connections, or the server refuses it. Output on
 its way as a connection closes can be lost (a browser drops it), so a terminal that was printing at that moment is

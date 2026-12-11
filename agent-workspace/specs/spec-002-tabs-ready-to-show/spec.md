@@ -181,6 +181,13 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
 - **The tab on screen is restored first.** No warm terminal is opened while a terminal is restoring;
   then they are opened one at a time, neighbours first, then by recency. In the same log, the tab
   on screen shared the link with a 36 MB warm tab's snapshot, both times.
+- **Nor while input is being sent.** No warm terminal is opened within 3 s of keys, text, a paste
+  or a mouse report being sent to a program (`inputQuietMillis`). Mase's scroll recording on
+  omamac, over a relayed link: round trips of 150-790 ms (median per second) while a warm tab's
+  21 MB snapshot arrived, 10-50 ms once it was done. A snapshot can't be paused once begun (a
+  scratch server sent a whole 12.5 MB one after the connection was closed), so only starting one
+  can wait. A restore under way goes on, such as that of a tab left before it was restored, for as
+  long as the tab is warm.
 
 ## Changed after Mase's first use (2026-12-11)
 

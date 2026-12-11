@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -110,5 +111,45 @@ class SessionsKeptTest {
             assertEquals(listOf("block:1", "block:2", "block:3"), server.hellos, "block:4, tab 3's other neighbour, waits: ${server.openings}")
             server.snapshots.value = true
             assertTrue(eventually { "block:4" in server.open }, "${server.openings}")
+        }
+
+    @Test
+    fun `no warm terminal is opened while input is being sent, and they follow once it stops`() =
+        withHost(StandInRexServer((1..4).map { "block:$it" }), TabKeeping(neighbourWaitMillis = 0, inputQuietMillis = 1_000)) { server, host ->
+            host.show(server, 1, 0, "block:1")
+            assertTrue(eventually { "block:2" in server.open }, "the neighbour, with nothing typed: ${server.openings}")
+            // Typing as tab 3 is shown: its other neighbour, block:4, waits.
+            val typing = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                while (true) {
+                    host.typeText("block:1", "x")
+                    delay(200)
+                }
+            }
+            delay(300)
+            host.show(server, 1, 2, "block:3")
+            delay(1_500)
+            assertFalse("block:4" in server.hellos, "nothing opened while typing: ${server.openings}")
+            typing.cancel()
+            assertTrue(eventually(3_000) { "block:4" in server.open }, "opened once the typing stopped: ${server.openings}")
+        }
+
+    @Test
+    fun `a tab left before it is restored goes on restoring while warm`() =
+        withHost(StandInRexServer((1..3).map { "block:$it" }), TabKeeping(neighbourWaitMillis = 0)) { server, host ->
+            host.show(server, 1, 0, "block:1")
+            server.snapshots.value = false
+            server.write("block:3", "far")
+            host.showTab(server.sessionId, server.windowsOf(1)[2])
+            val restoring = withTimeout(5_000) { host.state.first { "block:3" in it.terminals } }.terminals.getValue("block:3")
+            assertTrue(eventually { "block:3" in server.hellos })
+            host.showTab(server.sessionId, server.windowsOf(1)[0]) // left while still restoring
+            assertTrue(eventually { host.warmBlocks.contains("block:3") }, "${host.keptBlocks}")
+            server.snapshots.value = true
+            withTimeout(5_000) { restoring.status.first { it == TerminalSession.Status.Live } }
+            assertTrue(host.keptTerminal("block:3") === restoring, "the same terminal, restored in the background")
+            assertEquals(1, server.hellos.count { it == "block:3" }, "${server.openings}")
+            val back = host.show(server, 1, 2, "block:3")
+            assertTrue(back === restoring)
+            assertTrue(eventually(1_000) { back.firstRow() == "far" }, "'${back.firstRow()}'")
         }
 }
