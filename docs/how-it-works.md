@@ -95,11 +95,13 @@ remote host can take seconds. So Tono keeps the tabs you're likely to go back to
 (spec-002), worked out again each time the tab on screen changes:
 
 - **Active:** the tab on screen.
-- **Warm:** your three most recently shown tabs, and the tabs either side of the one on screen, once it has been
+- **Warm:** your ten most recently shown tabs, and the tabs either side of the one on screen, once it has been
   there half a second (so flicking through tabs doesn't open each one passed). Their terminals stay connected and
   take in their programs' output, a little at a time so they don't hold up the one you're using, but draw
   nothing. Showing one is instant.
-- **Parked:** the next six most recent. Their data connections are closed in a way that leaves the stream waiting
+- **Parked:** the next six most recent. A terminal whose program is printing is parked only once it has been quiet
+  for a second and a half (or after 30 seconds regardless), since output on its way as the connection closes can be
+  lost, and then the server won't resume it. Their data connections are closed in a way that leaves the stream waiting
   on the server, which holds it, and what its program writes, for 60 seconds. Going back within that time sends a
   RESUME, and the server sends only what was missed.
 - **Off:** every other tab, and parked ones after their 60 seconds. Their terminals are closed. Going back opens

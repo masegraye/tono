@@ -24,19 +24,19 @@ class TabLevelsTest {
     }
 
     @Test
-    fun `the tab on screen is active, the next three warm, the next six parked, and the rest off`() {
-        val recent = (1..12).map(::tab) // newest first
+    fun `the tab on screen is active, the next ten warm, the next six parked, and the rest off`() {
+        val recent = (1..20).map(::tab) // newest first
         val levels = tabLevels(recent, active = tab(1))
         assertEquals(TabLevel.Active, levels[tab(1)])
-        assertEquals((2..4).map(::tab), levels.filterValues { it == TabLevel.Warm }.keys.toList())
-        assertEquals((5..10).map(::tab), levels.filterValues { it == TabLevel.Parked }.keys.toList())
-        assertEquals(listOf(tab(11), tab(12)), levels.filterValues { it == TabLevel.Off }.keys.toList())
+        assertEquals((2..11).map(::tab), levels.filterValues { it == TabLevel.Warm }.keys.toList())
+        assertEquals((12..17).map(::tab), levels.filterValues { it == TabLevel.Parked }.keys.toList())
+        assertEquals((18..20).map(::tab), levels.filterValues { it == TabLevel.Off }.keys.toList())
     }
 
     @Test
     fun `neighbours are warm whether shown before or not, and take no recent tab's place`() {
         val recent = listOf(tab(5), tab(9), tab(8), tab(7), tab(6), tab(4))
-        val levels = tabLevels(recent, active = tab(5), neighbours = listOf(tab(4), tab(6)), keeping = TabKeeping(parkedTabs = 1))
+        val levels = tabLevels(recent, active = tab(5), neighbours = listOf(tab(4), tab(6)), keeping = TabKeeping(warmRecent = 3, parkedTabs = 1))
         assertEquals(setOf(tab(4), tab(6), tab(9), tab(8), tab(7)), levels.filterValues { it == TabLevel.Warm }.keys)
         assertEquals(emptySet(), levels.filterValues { it == TabLevel.Parked }.keys, "the three warm recent ones are 9, 8, 7; 6 and 4 are neighbours")
         val never = tabLevels(listOf(tab(1)), active = tab(1), neighbours = listOf(tab(2)))

@@ -177,6 +177,20 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
   turned down: an attached client keeps the blocks it owns there, so with Tono open on several devices, the
   ones not in use would hold terminals in sessions nobody is looking at through them (Mase, 2026-12-11).
 
+## Changed after Mase's first use (2026-12-11)
+
+- **Ten warm recent tabs, not three.** Working across five or six tabs for a few minutes pushed the
+  tab gone back to past the third most recent, then past the server's minute for a parked stream,
+  and it was restored afresh. `TabKeeping.warmRecent` is 10.
+- **A terminal is parked once its output has stopped for 1.5 s** (`parkQuietMillis`), and taken in
+  undrawn until then; one that never stops is parked after 30 s (`parkHoldMillis`). Parking a
+  terminal mid-output usually lost bytes in flight, and then the server refused to resume it.
+- **Checked against a scratch server** that tab 1 stays warm through tab 1, 2, 1, 3, 1, 4, 1:
+  the same terminal, live throughout, fetched once, over a unix socket and behind a link
+  throttled to 3 MB/s. A switch back before the tab's first snapshot has arrived still says
+  "Restoring…": that snapshot is the one first asked for, and on a slow link it shares the link
+  with the warm tabs' snapshots.
+
 ## Not decided
 
 - Whether Rex's server should take a RESUME count short of what it sent, as its notes say. If it

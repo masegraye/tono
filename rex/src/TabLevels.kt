@@ -20,8 +20,12 @@ enum class TabLevel {
 
 /** How many tabs are kept at each level, and for how long. Constants, not settings; tests choose their own. */
 data class TabKeeping(
-    /** How many of the most recently shown tabs, beyond the one on screen, are kept warm. */
-    val warmRecent: Int = 3,
+    /**
+     * How many of the most recently shown tabs, beyond the one on screen, are kept warm. Ten,
+     * not the three first tried: working across five or six tabs for a few minutes pushed the
+     * one gone back to past three, and from there past the server's minute for a parked stream.
+     */
+    val warmRecent: Int = 10,
     /** Whether the tabs either side of the one on screen are kept warm, shown before or not. */
     val warmNeighbours: Boolean = true,
     /** How long a tab is on screen before its neighbours are warmed, so that flicking through tabs doesn't open each one passed. */
@@ -30,6 +34,10 @@ data class TabKeeping(
     val parkedTabs: Int = 6,
     /** How long a parked terminal is kept, at most: the server holds a stream that long (it says so in each WELCOME). */
     val parkedMillis: Long = 60_000,
+    /** How long a terminal's output must have stopped before it is parked; until then it is kept as a warm one is. */
+    val parkQuietMillis: Long = 1_500,
+    /** How long a terminal that never stops printing is kept before it is parked all the same. */
+    val parkHoldMillis: Long = 30_000,
 )
 
 /**

@@ -1379,6 +1379,8 @@ class RexHost(
             resumeStream = { token, used -> RexTerminalStream.resume(http, endpoint, token, used) },
             lastFrame = lastFrames[blockId],
             drawn = drawn,
+            parkQuietMillis = keeping.parkQuietMillis,
+            parkHoldMillis = keeping.parkHoldMillis,
         ) {
             val ticket = connection.call("data.connect", buildJsonObject {
                 put("session_id", sessionId)

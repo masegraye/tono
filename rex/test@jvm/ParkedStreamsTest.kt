@@ -169,6 +169,36 @@ class ParkedStreamsTest {
     }
 
     @Test
+    fun `a terminal left while it prints is parked once it stops, and resumes`() = withHost { server, host ->
+        host.live("block:1")
+        var writing = true
+        val written = StringBuilder()
+        val writer = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+            var n = 0
+            while (writing) {
+                val text = "${n++ % 10}"
+                written.append(text)
+                server.write("block:1", text)
+                delay(20)
+            }
+        }
+        delay(200)
+        host.show(server, 1)
+        delay(1_000)
+        assertTrue("block:1" in server.open, "still connected while it prints: open ${server.open}, waiting ${server.waiting}")
+        assertEquals(setOf("block:1"), host.parkedBlocks, "though its tab is parked")
+        writing = false
+        writer.join()
+        assertTrue(eventually { server.waiting == setOf("block:1") }, "parked once quiet: open ${server.open}, waiting ${server.waiting}")
+        host.show(server, 0)
+        val expected = written.toString().chunked(40).last()
+        assertTrue(eventually { host.terminal("block:1")?.frame?.value?.rows?.map { it.text().trimEnd() }?.contains(expected) == true }, "nothing lost")
+        assertEquals(listOf("block:1"), server.resumes, "resumed: ${server.openings}")
+        assertEquals(emptyList(), server.refusals)
+        assertEquals(1, server.hellos.count { it == "block:1" })
+    }
+
+    @Test
     fun `a dropped connection is resumed by itself`() = withHost { server, host ->
         host.live("block:1")
         server.write("block:1", "before")
@@ -201,7 +231,7 @@ class ParkedStreamsTest {
         server.write("block:1", "old")
         assertTrue(eventually { host.firstRow("block:1") == "old" })
         host.show(server, 1)
-        delay(600)
+        delay(1_200) // parked after 300 ms of quiet, then held past the server's 400
         server.write("block:1", " new")
         host.show(server, 0)
         assertTrue(eventually { host.firstRow("block:1") == "old new" }, "'${host.firstRow("block:1")}'")
@@ -244,4 +274,4 @@ class ParkedStreamsTest {
 }
 
 /** Tabs left are parked, never kept warm: for the tests of parking, and of what is opened and closed. */
-internal val ONLY_PARKING = TabKeeping(warmRecent = 0, warmNeighbours = false)
+internal val ONLY_PARKING = TabKeeping(warmRecent = 0, warmNeighbours = false, parkQuietMillis = 300)

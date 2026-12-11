@@ -29,7 +29,7 @@ Everything since the repository was first published.
 - **Settings**, with Ctrl+, or **Settings…** in the palette. On the desktop it's a window of its own, which tiles beside the main one; in a browser, a panel. Its sections are Server, Appearance, Terminal, Shortcuts, Notifications and Remote Hosts, with search across all of them.
 - **Remote hosts in Settings:** see each host's status, then edit its name, addresses and icon, reorder, add and remove hosts.
 - **Server details in Settings:** what your Rex server reports about itself (version, uptime, sessions, Tailscale), with help to start it when there's no local server.
-- **Tabs you're likely to go to next are ready before you get there.** Your three most recent tabs and the ones either side of the tab you're on stay connected out of sight, so switching to them is instant.
+- **Tabs you're likely to go to next are ready before you get there.** Your ten most recent tabs and the ones either side of the tab you're on stay connected out of sight, so switching to them is instant.
 - **A tab being restored shows what it last looked like**, faded, with "Restoring…" over it, instead of an empty pane, including after a lost connection comes back.
 - **Built-in themes and a terminal font** for when Omarchy isn't there: all of Omarchy's stock themes, and JetBrains Mono. With Omarchy, Tono still follows the desktop unless you choose otherwise.
 - **Smooth Scrolling**, off by default, in Settings › Terminal: the view glides instead of jumping a few rows at a time.

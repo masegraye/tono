@@ -71,6 +71,10 @@ class TerminalSession internal constructor(
     lastFrame: TerminalFrame? = null,
     /** Whether frames are drawn from the start: see [draw]. */
     drawn: Boolean = true,
+    /** How long the output must have stopped before a terminal asked to [park] is parked: see [park]. */
+    private val parkQuietMillis: Long = PARK_QUIET_MILLIS,
+    /** How long a terminal asked to [park] may go on taking output before it is parked all the same. */
+    private val parkHoldMillis: Long = PARK_HOLD_MILLIS,
     private val open: suspend () -> RexTerminalStream,
 ) {
     sealed interface Status {
@@ -305,7 +309,9 @@ class TerminalSession internal constructor(
      * writes meanwhile, for about a minute (see [RexTerminalStream.park]). The local terminal
      * stays as it is. [resume] picks it up again; nothing is drawn meanwhile.
      *
-     * A terminal still waiting for its snapshot is parked once the snapshot has come.
+     * A terminal whose program is printing is parked only once it stops for a moment
+     * ([parkQuietMillis]), since output on its way as the connection closes may be lost, and
+     * then the server won't resume the stream. Meanwhile it takes its output in, undrawn.
      */
     fun park() {
         parkWanted = true
@@ -403,7 +409,24 @@ class TerminalSession internal constructor(
         /** Notes [bytes] taken from the stream and used. */
         fun took(bytes: Int) {
             used += bytes
-            if (bytes > 0) emptyResumes = 0
+            if (bytes > 0) {
+                emptyResumes = 0
+                lastOutputAt = nowMillis()
+            }
+        }
+
+        /** When output last came, and when a park was first asked for and not yet done (0 when none is waiting). */
+        private var lastOutputAt = 0L
+        private var parkAskedAt = 0L
+
+        /**
+         * How long until a park that was asked for may be done, or null if none is waiting: see
+         * [settle]. Whoever waits on the stream wakes then and settles again.
+         */
+        fun parkDelay(): Long? {
+            if (!parkWanted || stream == null || parking || parkAskedAt == 0L) return null
+            val due = minOf(lastOutputAt + parkQuietMillis, parkAskedAt + parkHoldMillis)
+            return (due - nowMillis()).coerceAtLeast(0)
         }
 
         /** The connection is being closed to park the stream: what is still on its way is read to the end. */
@@ -419,12 +442,21 @@ class TerminalSession internal constructor(
          * was on its way as the connection closed may not arrive (a browser drops it, and Ktor
          * sometimes does), so a terminal busy at that moment can't be resumed, and is restored
          * afresh when it is next shown. A quiet one always can.
+         *
+         * So a terminal is parked only once its output has stopped for [parkQuietMillis], and
+         * until then it goes on taking output in, as a warm one does. One that never stops is
+         * parked after [parkHoldMillis] all the same.
          */
         suspend fun settle() {
             val current = stream
+            if (!parkWanted) parkAskedAt = 0L
             if (parkWanted && current != null) {
                 if (!parking) {
+                    val now = nowMillis()
+                    if (parkAskedAt == 0L) parkAskedAt = now
+                    if (now - lastOutputAt < parkQuietMillis && now - parkAskedAt < parkHoldMillis) return // not quiet yet: see parkDelay
                     parking = true
+                    parkAskedAt = 0L
                     current.park()
                 }
             } else if (!parkWanted && current == null) {
@@ -582,6 +614,8 @@ class TerminalSession internal constructor(
                         }
                     }
                     lifecycle.onReceive { nudged = true }
+                    // A park waiting for the output to stop: see Link.settle.
+                    link.parkDelay()?.let { onTimeout(it) { nudged = true } }
                     commands.onReceive { command ->
                         val began = if (measuring) ScrollTelemetry.micros().also { ScrollTelemetry.terminalBusySince = it } else 0L
                         var done = 1
@@ -727,6 +761,7 @@ class TerminalSession internal constructor(
                     onTimeout(SNAPSHOT_TIMEOUT_MILLIS) { error("The terminal's snapshot didn't arrive") }
                 }
                 lifecycle.onReceive { nudged = true }
+                link.parkDelay()?.let { onTimeout(it) { nudged = true } }
             }
             bytes?.let {
                 ScrollTelemetry.taken(reading!!)
@@ -792,6 +827,8 @@ class TerminalSession internal constructor(
 
     private companion object {
         const val SNAPSHOT_TIMEOUT_MILLIS = 15_000L
+        const val PARK_QUIET_MILLIS = 1_500L
+        const val PARK_HOLD_MILLIS = 30_000L
         /** While it is on, a program is in the middle of drawing and says not to show what it has drawn so far. */
         const val MODE_SYNCHRONIZED_UPDATE = 2026
         /** Frames are read at least this far apart, which lets output that arrives in pieces be drawn together. */

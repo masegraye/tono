@@ -103,7 +103,8 @@ class WarmTabsTest {
             for (index in 1..3) host.show(server, index).live()
             // Tab 4 on screen, 3 warm, 2 parked, 1 off.
             assertTrue(eventually { host.keptBlocks == mapOf("block:3" to TabLevel.Warm, "block:2" to TabLevel.Parked) }, "${host.keptBlocks}")
-            assertTrue(eventually { server.open == setOf("block:4", "block:3") && server.waiting == setOf("block:2", "block:1") }, "open ${server.open}, waiting ${server.waiting}")
+            // Tab 1 went off before it had been quiet long enough to park, so its stream was ended, not parked.
+            assertTrue(eventually { server.open == setOf("block:4", "block:3") && server.waiting == setOf("block:2") }, "open ${server.open}, waiting ${server.waiting}")
             assertTrue("block:1" in host.keptFrames, "the tab let go keeps its last frame")
 
             // Shown again, it draws that frame until its new snapshot is restored.
