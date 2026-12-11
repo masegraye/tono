@@ -170,10 +170,15 @@ Against a scratch Rex server (2026-12-11, API 12), with a throwaway JVM check dr
   server in headless Chromium, showed its terminal live and warmed the neighbouring tab; switching
   tabs by key wasn't driven there.
 
+## Decided after phase 3
+
+- **Tono stays attached only to the session on screen** ([adr-002](../../decisions/adr-002-attached-only-to-the-session-on-screen.md)).
+  Staying attached to recent sessions, so their tabs could be kept warm or parked too, was considered and
+  turned down: an attached client keeps the blocks it owns there, so with Tono open on several devices, the
+  ones not in use would hold terminals in sessions nobody is looking at through them (Mase, 2026-12-11).
+
 ## Not decided
 
-- Whether to stay attached to recently shown sessions, so their tabs can be kept too. A detach
-  passes on the blocks the client owned, so staying attached changes who sizes them.
 - Whether Rex's server should take a RESUME count short of what it sent, as its notes say. If it
   does, a terminal busy as it is parked would resume instead of restoring afresh.
 

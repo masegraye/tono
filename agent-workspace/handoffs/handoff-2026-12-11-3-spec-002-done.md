@@ -33,8 +33,8 @@ details and the measurements.
 - Mase tries it from omamac on a real remote host: tab switches, the debug log's "parked after", "resumed
   after", "restored from", and how a busy agent tab behaves when left and come back to.
 - ScrollTelemetry in the real app with warm tabs busy, over a slow link (`tools/scroll/proxy.py`).
-- The two questions left in the spec: staying attached to recent sessions, and raising the RESUME count
-  rule with Rex.
+- The question left in the spec: raising the RESUME count rule with Rex. Staying attached to recent sessions
+  was turned down (adr-002).
 
 ## Gotchas
 

@@ -40,3 +40,4 @@ The workspace readme's convention, `adr-<nnn>-<slug>.md`, is the one used: `adr-
 | # | Decision | Status |
 |---|----------|--------|
 | 001 | [adr-001-app-identifier-and-where-files-go.md](adr-001-app-identifier-and-where-files-go.md): the app id is `dev.mg.tono`; files go where inv-003 says, Application Support only on macOS; font size is a setting | accepted |
+| 002 | [adr-002-attached-only-to-the-session-on-screen.md](adr-002-attached-only-to-the-session-on-screen.md): Tono stays attached only to the session on screen, so devices not in use hold no terminals; tabs are kept ready within that session only | accepted |
