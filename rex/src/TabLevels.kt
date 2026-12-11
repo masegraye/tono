@@ -3,20 +3,34 @@ package org.example.kotlintest.rex
 /** A tab, wherever it is: a session's window. */
 data class TabKey(val sessionId: String, val windowId: String)
 
-/**
- * How ready a tab's terminals are kept to be shown again (spec-002). Phase 1 has the tab on
- * screen and the parked ones; warm tabs come later.
- */
+/** How ready a tab's terminals are kept to be shown again (spec-002). */
 enum class TabLevel {
     /** On screen: its terminals' streams are open and drawn. */
     Active,
 
-    /** Left recently: its terminals keep their local copy, and their streams wait on the server to be resumed. */
+    /** Likely to be shown next: its terminals' streams stay open and their output is taken in, but nothing is drawn. Showing it is instant. */
+    Warm,
+
+    /** Left a little while ago: its terminals keep their local copy, and their streams wait on the server to be resumed. */
     Parked,
 
-    /** Nothing kept: showing it again opens its terminals afresh. */
+    /** Nothing kept but, for a tab that was shown, its last frame: showing it again opens its terminals afresh. */
     Off,
 }
+
+/** How many tabs are kept at each level, and for how long. Constants, not settings; tests choose their own. */
+data class TabKeeping(
+    /** How many of the most recently shown tabs, beyond the one on screen, are kept warm. */
+    val warmRecent: Int = 3,
+    /** Whether the tabs either side of the one on screen are kept warm, shown before or not. */
+    val warmNeighbours: Boolean = true,
+    /** How long a tab is on screen before its neighbours are warmed, so that flicking through tabs doesn't open each one passed. */
+    val neighbourWaitMillis: Long = 500,
+    /** How many tabs after the warm ones, most recent first, are kept parked. */
+    val parkedTabs: Int = 6,
+    /** How long a parked terminal is kept, at most: the server holds a stream that long (it says so in each WELCOME). */
+    val parkedMillis: Long = 60_000,
+)
 
 /**
  * The tabs shown, newest first, across sessions (and, for whoever keeps one for every host,
@@ -42,23 +56,37 @@ class RecentTabs(private val limit: Int = 64) {
 }
 
 /**
- * The level each tab in [recent] (newest first) is at, with [active] on screen: the next
- * [parkedTabs] most recent are parked, and the rest are off. Whether a parked tab's streams
- * are still held by the server is for whoever parked them to know.
+ * The level each tab is at, with [active] on screen: [neighbours] are warm, and of the tabs in
+ * [recent] (newest first) the next [TabKeeping.warmRecent] are warm, the next
+ * [TabKeeping.parkedTabs] parked, and the rest off. Tabs in neither list aren't in the result:
+ * they are off. Whether a parked tab's streams are still held by the server is for whoever
+ * parked them to know.
  */
-fun tabLevels(recent: List<TabKey>, active: TabKey?, parkedTabs: Int = PARKED_TABS): Map<TabKey, TabLevel> {
+fun tabLevels(
+    recent: List<TabKey>,
+    active: TabKey?,
+    neighbours: Collection<TabKey> = emptyList(),
+    keeping: TabKeeping = TabKeeping(),
+): Map<TabKey, TabLevel> {
     val levels = LinkedHashMap<TabKey, TabLevel>()
     if (active != null) levels[active] = TabLevel.Active
+    for (tab in neighbours) if (tab !in levels) levels[tab] = TabLevel.Warm
+    var warm = 0
     var parked = 0
     for (tab in recent) {
         if (tab in levels) continue
-        levels[tab] = if (parked++ < parkedTabs) TabLevel.Parked else TabLevel.Off
+        levels[tab] = when {
+            warm < keeping.warmRecent -> TabLevel.Warm.also { warm++ }
+            parked < keeping.parkedTabs -> TabLevel.Parked.also { parked++ }
+            else -> TabLevel.Off
+        }
     }
     return levels
 }
 
-/** How many tabs left are kept parked, beyond the one on screen. */
-const val PARKED_TABS = 6
-
-/** How long a parked terminal is kept, at most: the server holds a stream that long (it says, in each WELCOME). */
-const val PARKED_MILLIS = 60_000L
+/** The tabs either side of [windowId] in [windows] (a session's tab order): none, one or two. */
+fun neighboursOf(windows: List<String>, windowId: String): List<String> {
+    val at = windows.indexOf(windowId)
+    if (at < 0) return emptyList()
+    return listOfNotNull(windows.getOrNull(at - 1), windows.getOrNull(at + 1))
+}

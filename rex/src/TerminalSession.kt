@@ -19,6 +19,7 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -63,6 +64,13 @@ class TerminalSession internal constructor(
      * Without it, such a stream is always started afresh.
      */
     private val resumeStream: (suspend (token: ByteArray, used: Long) -> RexTerminalStream)? = null,
+    /**
+     * What this terminal last looked like, from an earlier [TerminalSession] of the same block:
+     * the [frame] until the snapshot has been restored, for whoever shows it to draw faded.
+     */
+    lastFrame: TerminalFrame? = null,
+    /** Whether frames are drawn from the start: see [draw]. */
+    drawn: Boolean = true,
     private val open: suspend () -> RexTerminalStream,
 ) {
     sealed interface Status {
@@ -77,7 +85,7 @@ class TerminalSession internal constructor(
         data class Ended(val reason: String, val blockClosed: Boolean = false) : Status
     }
 
-    private val mutableFrame = MutableStateFlow<TerminalFrame?>(null)
+    private val mutableFrame = MutableStateFlow(lastFrame)
     private val mutableStatus = MutableStateFlow<Status>(Status.Connecting)
     private val mutableGrid = MutableStateFlow<GridSize?>(null)
     private val mutableExitCode = MutableStateFlow<Int?>(null)
@@ -317,6 +325,23 @@ class TerminalSession internal constructor(
     /** Whether the terminal has been asked to [park], and not to [resume] since. */
     val parked: Boolean get() = parkWanted
 
+    /**
+     * Whether [frame] follows the terminal (on, the way it starts by default), or the terminal
+     * only takes its output in, for a tab kept warm out of sight. Undrawn, it takes output a
+     * little at a time and lets other terminals have the thread between, so that a busy one
+     * doesn't hold up the terminal on screen. Turned back on, it draws at once.
+     */
+    fun draw(on: Boolean) {
+        if (drawWanted == on) return
+        drawWanted = on
+        lifecycle.trySend(Unit)
+    }
+
+    /** See [draw]. */
+    val drawn: Boolean get() = drawWanted
+
+    @Volatile private var drawWanted = drawn
+
     @Volatile private var parkWanted = false
     /** Nudged whenever [parkWanted] changes. Only the latest wish counts, so quick changes are taken as one. */
     private val lifecycle = Channel<Unit>(Channel.CONFLATED)
@@ -539,7 +564,7 @@ class TerminalSession internal constructor(
                             fed += bytes.size
                         }
                         // Take whatever else has already arrived, so a burst of output is drawn once.
-                        var budget = DRAIN_BYTES
+                        var budget = if (drawWanted) DRAIN_BYTES else UNDRAWN_DRAIN_BYTES
                         while (budget > 0) {
                             val next = reading.frames.tryReceive().getOrNull() as? Frame.Binary ?: break
                             val bytes = next.readBytes()
@@ -577,7 +602,7 @@ class TerminalSession internal constructor(
                         }
                     }
                     // A frame is owed, and it is too soon after the last or the program is in the middle of drawing: when it no longer is.
-                    if (owed) {
+                    if (owed && drawWanted) {
                         val until = if (heldSince >= 0) maxOf(dueAt, heldSince + SYNCHRONIZED_UPDATE_MICROS) else dueAt
                         onTimeout(((until - elapsedMicros() + 999) / 1000).coerceAtLeast(0)) { }
                     } else if (searching.behind) {
@@ -595,12 +620,18 @@ class TerminalSession internal constructor(
                 if (dropped) link.dropped()
                 if (dropped || nudged) {
                     link.settle()
-                    continue
+                    // Just turned on to be drawn, with output not yet drawn: drawn now.
+                    if (!(owed && drawWanted)) continue
                 }
                 // Whatever just happened may have changed what there is to find, or where it is in the view.
                 searching.refresh()
                 bracketedPaste = terminal.bracketedPaste
                 owed = true
+                if (!drawWanted) {
+                    // Out of sight: drawn when it is wanted, and meanwhile the thread is for the others.
+                    yield()
+                    continue
+                }
                 val now = elapsedMicros()
                 // A program that says it is in the middle of an update (mode 2026) is not shown half done: the last
                 // finished frame stays up until it says it is through, or for a second, as in Ghostty, since it may never say.
@@ -677,6 +708,7 @@ class TerminalSession internal constructor(
      * result, all of it counted in [link]. A terminal parked meanwhile is parked partway
      * through its snapshot, and resumed for the rest.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun receiveSnapshot(link: Link): ByteArray {
         val received = ByteCollector()
         val end = SnapshotEnd()
@@ -767,6 +799,8 @@ class TerminalSession internal constructor(
         /** How long a program may keep its screen from being shown while it draws (mode 2026). Ghostty's, and Rex Rune's. */
         const val SYNCHRONIZED_UPDATE_MICROS = 1_000_000L
         const val DRAIN_BYTES = 4 shl 20
+        /** As much output as a terminal that isn't drawn takes before letting the others have the thread. */
+        const val UNDRAWN_DRAIN_BYTES = 128 shl 10
         /** How many things asked of the terminal are done before a frame is drawn, when that many are waiting. */
         const val DRAIN_COMMANDS = 256
         const val CLOSE_BLOCK_CLOSED: Short = 4000

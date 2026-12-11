@@ -229,7 +229,7 @@ class TerminalStreamsTest {
             val client = rexHttpClient()
             val scope = CoroutineScope(Dispatchers.Default + Job())
             try {
-                val host = RexHost(SavedHost("stand-in", server.address), client, scope, TonoClient)
+                val host = RexHost(SavedHost("stand-in", server.address), client, scope, TonoClient, keeping = ONLY_PARKING)
                 withTimeout(5_000) { host.state.first { it.terminals.isNotEmpty() } }
                 check(server, host)
                 host.close()

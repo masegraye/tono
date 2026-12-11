@@ -28,6 +28,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.example.kotlintest.ghostty.TerminalColors
+import org.example.kotlintest.ghostty.TerminalFrame
 import org.example.kotlintest.ghostty.encodePaste
 import kotlin.concurrent.Volatile
 
@@ -217,6 +218,8 @@ class RexHost(
     private val onServerEvent: (type: String) -> Unit = {},
     /** Called with text a program copied in the terminal in use here, for this machine's clipboard. */
     private val onProgramCopy: (ProgramCopy) -> Unit = {},
+    /** How many tabs' terminals are kept warm or parked, and for how long (spec-002). */
+    internal val keeping: TabKeeping = TabKeeping(),
 ) {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private val mutableState = MutableStateFlow(HostState(shownWindows = rememberedTabs))
@@ -239,16 +242,38 @@ class RexHost(
     /** The tabs shown on this host, newest first. Under [terminalsLock]. */
     private val recentTabs = RecentTabs()
     /**
-     * The terminals of tabs left, parked, by block id: kept with their local copy while the
-     * server holds their streams, to be resumed if their tab is shown again. Under [terminalsLock].
+     * The terminals kept out of sight, by block id: warm ones, which go on following their
+     * streams, and parked ones, whose streams wait on the server to be resumed. Under [terminalsLock].
      */
-    private val parked = LinkedHashMap<String, Parked>()
-    /** The tab each open terminal is shown in. Under [terminalsLock]. */
-    private val shownIn = LinkedHashMap<String, TabKey>()
-    /** The tab on screen, as [matchTerminals] last saw it. Under [terminalsLock]. */
-    private var activeTab: TabKey? = null
+    private val kept = LinkedHashMap<String, Kept>()
+    /** The last frame of each terminal let go, by block id, oldest first: drawn faded while it opens again. Under [terminalsLock]. */
+    private val lastFrames = LinkedHashMap<String, TerminalFrame>()
+    /** The tab on screen as [matchTerminals] last saw it, and since when. */
+    @Volatile private var activeTab: TabKey? = null
+    private var activeSince = 0L
+    /** Waits to warm the neighbours of the tab on screen. */
+    private var neighbourWait: Job? = null
 
-    private data class Parked(val terminal: TerminalSession, val tab: TabKey, val at: Long)
+    /** A terminal kept out of sight: the tab it is in, at what level, and since when. */
+    private data class Kept(val terminal: TerminalSession, val tab: TabKey, val level: TabLevel, val since: Long)
+
+    /** The blocks whose terminals are kept out of sight, and at what level, as of the last change. For tests. */
+    internal val keptBlocks: Map<String, TabLevel> get() = keptNow
+    internal val parkedBlocks: Set<String> get() = keptNow.filterValues { it == TabLevel.Parked }.keys
+    internal val warmBlocks: Set<String> get() = keptNow.filterValues { it == TabLevel.Warm }.keys
+    @Volatile private var keptNow = emptyMap<String, TabLevel>()
+    /** The terminal kept out of sight for [blockId], if there is one. For tests. */
+    internal fun keptTerminal(blockId: String): TerminalSession? = keptTerminalsNow[blockId]
+    @Volatile private var keptTerminalsNow = emptyMap<String, TerminalSession>()
+
+    /** Says what is kept, for [keptBlocks] and [keptTerminal]. Holds [terminalsLock]. */
+    private fun publishKept() {
+        keptNow = kept.mapValues { it.value.level }
+        keptTerminalsNow = kept.mapValues { it.value.terminal }
+    }
+    /** The frames kept for terminals let go, by block id. For tests. */
+    internal val keptFrames: Set<String> get() = lastFramesNow
+    @Volatile private var lastFramesNow = emptySet<String>()
     private val desiredGrids = concurrentMap<String, GridSize>()
     /** Blocks claimed on this connection, until the server's view says otherwise. */
     private val claimed = concurrentSet<String>()
@@ -1205,8 +1230,13 @@ class RexHost(
     }
 
     /**
-     * Makes the open terminals the ones the tab on screen shows: resumes those that were
-     * parked, opens those it lacks, and parks the rest (see [parked]).
+     * Makes the open terminals the ones the tab on screen shows, and keeps the others that are
+     * likely to be shown next ready (spec-002): those of warm tabs open but undrawn, those of
+     * parked tabs parked. Each tab's level comes from [tabLevels]. A terminal let go keeps its
+     * last frame here, for the next one of its block to show faded while it opens.
+     *
+     * Only the selected session's tabs are kept: leaving a session detaches from it (see
+     * [attach]), which ends its streams on the server.
      *
      * One at a time, and never inside an update of the state. Layouts arrive from three
      * places at once (the session's events, what the user asked for, and the first reading of
@@ -1214,104 +1244,141 @@ class RexHost(
      * one was opened twice, and the one left over was never closed. It kept its stream, so
      * the server refused that terminal to this client from then on (backlog-044).
      */
-    private suspend fun matchTerminals(connection: RexControl, endpoint: RexEndpoint) = terminalsLock.withLock {
+    private suspend fun matchTerminals(connection: RexControl, endpoint: RexEndpoint): Unit = terminalsLock.withLock {
         val current = state.value
         val sessionId = current.selectedSessionId
         val window = current.window
+        val view = sessionId?.let { current.views[it] }
         val tab = if (sessionId != null && window != null) TabKey(sessionId, window.id) else null
+        val now = nowMillis()
+        if (tab != activeTab) {
+            activeTab = tab
+            activeSince = now
+            // Its neighbours are warmed once it has been on screen a little while: see TabKeeping.neighbourWaitMillis.
+            neighbourWait?.cancel()
+            neighbourWait = if (tab == null || !keeping.warmNeighbours) null else scope.launch {
+                delay(keeping.neighbourWaitMillis)
+                act(null) { control: RexControl -> if (activeTab == tab) matchTerminals(control, endpoint) }
+            }
+        }
         tab?.let(recentTabs::shown)
-        activeTab = tab
         // Tabs of this session that have closed are no longer to be gone back to.
-        current.views[sessionId]?.let { view -> recentTabs.order.filter { it.sessionId == sessionId && view.windows.none { w -> w.id == it.windowId } }.forEach(recentTabs::forget) }
-        val visible = window?.panes.orEmpty()
-            .filter { it.isTerminal && (window?.zoomedBlockId == null || it.blockId == window.zoomedBlockId) }
+        if (view != null) recentTabs.order.filter { it.sessionId == sessionId && view.windows.none { w -> w.id == it.windowId } }.forEach(recentTabs::forget)
+        val neighbours = if (tab != null && view != null && keeping.warmNeighbours && now - activeSince >= keeping.neighbourWaitMillis)
+            neighboursOf(view.windows.map { it.id }, tab.windowId).map { TabKey(tab.sessionId, it) } else emptyList()
+        val levels = tabLevels(recentTabs.order.filter { it.sessionId == sessionId }, tab, neighbours, keeping)
+
+        val zoomed = window?.zoomedBlockId
+        val visible = window?.panes.orEmpty().filter { it.isTerminal && (zoomed == null || it.blockId == zoomed) }.map { it.blockId }
+        // The rest that is wanted, and how: the panes a zoom hides in the tab on screen, then those of warm and parked tabs.
+        val wanted = LinkedHashMap<String, Pair<TabKey, TabLevel>>()
+        if (tab != null && window != null) window.panes.filter { it.isTerminal && it.blockId !in visible }.forEach { wanted[it.blockId] = tab to TabLevel.Warm }
+        for ((key, level) in levels) {
+            if (level != TabLevel.Warm && level != TabLevel.Parked) continue
+            val panes = view?.windows?.firstOrNull { it.id == key.windowId }?.panes ?: continue
+            panes.filter { it.isTerminal && it.blockId !in visible && it.blockId !in wanted }.forEach { wanted[it.blockId] = key to level }
+        }
+
+        // Every terminal there is now, on screen or kept. Whatever isn't taken from here is let go.
+        val pool = HashMap<String, TerminalSession>(current.terminals)
+        val before = HashMap(kept)
+        for ((blockId, entry) in kept) pool[blockId] = entry.terminal
+        kept.clear()
+        fun take(blockId: String): TerminalSession? {
+            val terminal = pool.remove(blockId) ?: return null
+            if (terminal.sessionId == sessionId && terminal.status.value !is TerminalSession.Status.Ended) return terminal
+            letGo(terminal)
+            return null
+        }
+
         val terminals = HashMap<String, TerminalSession>()
-        for (pane in visible) {
-            val blockId = pane.blockId
-            val existing = current.terminals[blockId] ?: parked.remove(blockId)?.terminal?.also {
-                if (it.sessionId == sessionId && it.status.value !is TerminalSession.Status.Ended) {
-                    log.add(saved.label, "${short(blockId)} resuming")
-                    it.resume()
+        for (blockId in visible) {
+            val terminal = take(blockId) ?: openTerminal(connection, endpoint, sessionId ?: continue, blockId, drawn = true)
+            if (terminal.parked) log.add(saved.label, "${short(blockId)} resuming")
+            terminal.resume()
+            terminal.draw(true)
+            terminals[blockId] = terminal
+        }
+        for ((blockId, place) in wanted) {
+            val (key, level) = place
+            val existing = take(blockId)
+            if (level == TabLevel.Warm) {
+                val terminal = existing ?: openTerminal(connection, endpoint, sessionId ?: continue, blockId, drawn = false)
+                terminal.draw(false)
+                if (terminal.parked) log.add(saved.label, "${short(blockId)} resuming, warm")
+                terminal.resume()
+                kept[blockId] = Kept(terminal, key, TabLevel.Warm, now)
+            } else {
+                existing ?: continue // never opened: there is nothing to park
+                val since = before[blockId]?.takeIf { it.level == TabLevel.Parked }?.since ?: now
+                if (now - since >= keeping.parkedMillis) {
+                    letGo(existing)
+                    continue
+                }
+                existing.draw(false)
+                existing.park()
+                kept[blockId] = Kept(existing, key, TabLevel.Parked, since)
+                if (since == now) scope.launch {
+                    delay(keeping.parkedMillis)
+                    terminalsLock.withLock { letGoOfStaleParked() }
                 }
             }
-            val reusable = existing != null && existing.sessionId == sessionId &&
-                existing.status.value !is TerminalSession.Status.Ended
-            terminals[blockId] = if (existing != null && reusable) existing else {
-                existing?.close()
-                openTerminal(connection, endpoint, sessionId ?: continue, blockId)
-            }
         }
-        // The terminals of the tab left (or of panes a zoom hid) are parked under the tab they were in. Not
-        // those of a session left: detaching from it (see attach) ends their streams on the server.
-        val now = nowMillis()
-        for ((blockId, terminal) in current.terminals) {
-            if (blockId in terminals) continue
-            val from = shownIn[blockId]
-            if (from == null || from.sessionId != sessionId || terminal.status.value is TerminalSession.Status.Ended) {
-                terminal.close()
-                continue
-            }
-            terminal.park()
-            parked[blockId] = Parked(terminal, from, now)
-            scope.launch {
-                delay(PARKED_MILLIS)
-                terminalsLock.withLock { pruneParked() }
-            }
-        }
-        shownIn.keys.retainAll(terminals.keys)
-        if (tab != null) for (blockId in terminals.keys) shownIn[blockId] = tab
-        pruneParked()
-        parkedNow = parked.keys.toSet()
+        pool.values.forEach(::letGo)
+        publishKept()
         // Only what holds this lock changes the terminals, so nothing is lost by setting them.
         mutableState.update { it.copy(terminals = terminals) }
     }
 
-    /**
-     * Closes the parked terminals that are no longer worth keeping: those whose stream the
-     * server will have let go (after its time, or because their session was detached from),
-     * those whose tab fell out of the parked ones, and those that ended. Holds [terminalsLock].
-     */
-    private fun pruneParked() {
-        val now = nowMillis()
-        val levels = tabLevels(recentTabs.order, activeTab)
-        val gone = parked.filterValues { (terminal, tab, at) ->
-            now - at >= PARKED_MILLIS || tab.sessionId != activeTab?.sessionId || levels[tab] == TabLevel.Off ||
-                terminal.status.value is TerminalSession.Status.Ended
+    /** Closes a terminal, keeping its last frame for the next one of its block. Holds [terminalsLock]. */
+    private fun letGo(terminal: TerminalSession) {
+        terminal.frame.value?.let { frame ->
+            lastFrames.remove(terminal.blockId)
+            lastFrames[terminal.blockId] = frame
+            while (lastFrames.size > LAST_FRAMES) lastFrames.remove(lastFrames.keys.first())
+            lastFramesNow = lastFrames.keys.toSet()
         }
-        for ((blockId, entry) in gone) {
-            parked.remove(blockId)
-            entry.terminal.close()
+        terminal.close()
+    }
+
+    /** Lets go of the parked terminals whose streams the server will have let go by now. Holds [terminalsLock]. */
+    private fun letGoOfStaleParked() {
+        val now = nowMillis()
+        val stale = kept.filterValues { it.level == TabLevel.Parked && now - it.since >= keeping.parkedMillis }
+        for ((blockId, entry) in stale) {
+            kept.remove(blockId)
+            letGo(entry.terminal)
             log.add(saved.label, "${short(blockId)} let go after being parked")
         }
-        parkedNow = parked.keys.toSet()
+        publishKept()
     }
 
-    /** Closes a terminal that was parked, as its block has closed. */
+    /** Closes a terminal kept out of sight, and forgets its last frame: its block has closed. */
     private suspend fun forgetParked(blockId: String) = terminalsLock.withLock {
-        parked.remove(blockId)?.terminal?.close()
-        parkedNow = parked.keys.toSet()
+        kept.remove(blockId)?.terminal?.close()
+        lastFrames.remove(blockId)
+        lastFramesNow = lastFrames.keys.toSet()
+        publishKept()
     }
 
-    /** The blocks whose terminals are parked, as of the last change. For tests. */
-    internal val parkedBlocks: Set<String> get() = parkedNow
-    @Volatile private var parkedNow = emptySet<String>()
-
-    /** Closes every open and parked terminal: the session they were in is no longer shown, or the connection is lost. */
+    /** Lets go of every terminal, on screen or kept: the session they were in is no longer shown, or the connection is lost. */
     private suspend fun closeTerminals() = terminalsLock.withLock {
-        state.value.terminals.values.forEach { it.close() }
-        parked.values.forEach { it.terminal.close() }
-        parked.clear()
-        parkedNow = emptySet()
-        shownIn.clear()
+        state.value.terminals.values.forEach(::letGo)
+        kept.values.forEach { letGo(it.terminal) }
+        kept.clear()
+        publishKept()
         mutableState.update { it.copy(terminals = emptyMap()) }
     }
 
-    private fun openTerminal(connection: RexControl, endpoint: RexEndpoint, sessionId: String, blockId: String) =
+    /** Opens a terminal, showing the last frame of the one before it, if one was kept, until its snapshot is restored. Holds [terminalsLock]. */
+    private fun openTerminal(connection: RexControl, endpoint: RexEndpoint, sessionId: String, blockId: String, drawn: Boolean) =
         TerminalSession(
             sessionId, blockId, scope, terminalColors,
             log = { log.add(saved.label, "${short(blockId)} $it") },
             onInput = { data, claims -> write(sessionId, blockId, data, claims) },
             resumeStream = { token, used -> RexTerminalStream.resume(http, endpoint, token, used) },
+            lastFrame = lastFrames[blockId],
+            drawn = drawn,
         ) {
             val ticket = connection.call("data.connect", buildJsonObject {
                 put("session_id", sessionId)
@@ -1417,6 +1484,8 @@ class RexHost(
 
     private companion object {
         const val BOOTSTRAP_TIMEOUT_MILLIS = 8_000L
+        /** How many terminals let go keep their last frame. */
+        const val LAST_FRAMES = 48
         /** How soon a session must be found empty after this client's terminal closed in it, to be closed for that. */
         const val OWN_CLOSURE_MILLIS = 5_000L
         val RETRY_DELAYS_MILLIS = longArrayOf(500, 1_000, 2_000, 5_000, 10_000)
